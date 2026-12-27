@@ -2,5 +2,5 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "npm ci",
-  "buildCommand": "npm run build && node scripts/build-vercel-output.mjs"
+  "buildCommand": "npm run build && node scripts/build-vercel-output.mjs && node scripts/ld-entry-output.mjs && node scripts/ld-entry-output.mjs --check"
 }
