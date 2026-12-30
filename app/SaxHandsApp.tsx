@@ -4,10 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { SaxophoneStage, type AnswerVisibility, type SaxophoneStageView } from "./components/SaxophoneStage";
 import { StaffNote } from "./components/StaffNote";
 import {
+  HIGH_FSHARP_WRITTEN_MIDI,
   SAX_INSTRUMENTS,
   SAX_KEYS,
   SAX_NOTES,
   concertMidi,
+  getNoteById,
   getNoteByWrittenMidi,
   getNoteSupport,
   getPrimaryVariant,
@@ -20,6 +22,23 @@ import {
   type SaxCapabilityProfile,
   type SaxNote,
 } from "@/lib/sax-data";
+import {
+  LESSONS,
+  LOCAL_PROGRESS_STORAGE_KEY,
+  buildPracticeSession,
+  completeLessonStep,
+  createEmptyLocalProgress,
+  diffNotes,
+  exportLocalProgressJson,
+  getSupportedLessonSteps,
+  gradeLeitnerCard,
+  isLessonCompleted,
+  parseLocalProgress,
+  saveLeitnerCard,
+  type LocalProgressV2,
+  type PracticeQuestion,
+  type SelfGrade,
+} from "@/lib/learning";
 import {
   SAX_SYNTH_CLASSIC_VERSION,
   SAX_SYNTH_VERSION,
@@ -36,7 +55,6 @@ type ThemeChoice = "system" | "light" | "dark";
 type PracticeKind = "recall" | "recognition";
 type ReferenceBasis = "concert" | "written";
 type SelectionSource = "keypad" | "previous" | "next" | "lesson" | "practice" | "autoplay" | "chart" | "restore";
-type Grade = "again" | "hard" | "good";
 
 interface AppSettings {
   instrument: InstrumentId;
@@ -60,33 +78,16 @@ interface AppSettings {
   settingsRevision: number;
 }
 
-interface PracticeProgress {
-  box: number;
-  seen: number;
-  correct: number;
-  again: number;
-  lastSeen: string;
-  nextDue: string;
-}
-
-interface ProgressState {
-  schemaVersion: 1;
-  completedLessonIds: string[];
-  notes: Record<string, PracticeProgress>;
-  updatedAt: string;
-}
-
-interface LessonDefinition {
-  id: string;
-  title: string;
-  subtitle: string;
-  midis: readonly number[];
-  explanations: readonly string[];
-}
-
 const SETTINGS_KEY = "saxhands.settings.v1";
-const PROGRESS_KEY = "saxhands.progress.v1";
+const LEGACY_PROGRESS_KEY = "saxhands.progress.v1";
 const HAPTIC_MS = 10;
+
+const ACCIDENTAL_VALUES = new Set<AccidentalPreference>(["flat", "sharp"]);
+const VIEW_VALUES = new Set<SaxophoneStageView>(["player", "mirror"]);
+const THEME_VALUES = new Set<ThemeChoice>(["system", "light", "dark"]);
+const HIGH_FSHARP_VALUES = new Set<HighFSharpCapability>(["unknown", "yes", "no"]);
+const REFERENCE_BASIS_VALUES = new Set<ReferenceBasis>(["concert", "written"]);
+const ANIMATION_SPEED_VALUES = new Set<"normal" | "slow">(["normal", "slow"]);
 
 const DEFAULT_SETTINGS: AppSettings = {
   instrument: "alto",
@@ -104,86 +105,70 @@ const DEFAULT_SETTINGS: AppSettings = {
   settingsRevision: SETTINGS_REVISION,
 };
 
-const EMPTY_PROGRESS: ProgressState = {
-  schemaVersion: 1,
-  completedLessonIds: [],
-  notes: {},
+const EMPTY_PROGRESS: LocalProgressV2 = {
+  schemaVersion: 2,
+  completedStepIds: [],
+  lastLessonId: null,
+  cards: {},
   updatedAt: "",
 };
 
-const LESSONS: readonly LessonDefinition[] = [
-  {
-    id: "open-left",
-    title: "열린 음과 왼손",
-    subtitle: "Open · 왼손 1·2·3 · 새끼손가락 slide",
-    midis: [73, 71, 69, 67, 68],
-    explanations: [
-      "C♯5는 모든 키를 연 상태에서 시작합니다. 손의 힘을 빼고 자연스러운 기준 자세를 확인해요.",
-      "왼손 검지를 첫 번째 진주키에 얹어 B4를 만듭니다.",
-      "왼손 중지를 더해 A4로 내려갑니다. 검지는 그대로 유지해요.",
-      "왼손 약지를 더해 G4를 만듭니다. 세 손가락의 곡선을 고르게 유지해요.",
-      "왼손 새끼손가락을 G♯ 테이블로 짧게 미끄러뜨립니다.",
-    ],
-  },
-  {
-    id: "right-basic",
-    title: "오른손 기본",
-    subtitle: "오른손 1·2·3 · low E♭",
-    midis: [65, 64, 62, 63],
-    explanations: [
-      "왼손 세 키를 유지하고 오른손 검지를 더해 F4를 만듭니다.",
-      "오른손 중지를 더해 E4로 이동합니다.",
-      "오른손 약지까지 닫아 D4의 기본 여섯 손가락 모양을 만듭니다.",
-      "오른손 새끼손가락을 low E♭ 키로 이동합니다. 손목은 꺾지 않아요.",
-    ],
-  },
-  {
-    id: "low-table",
-    title: "가장 낮은 음",
-    subtitle: "양손 협응 · 저음 테이블",
-    midis: [60, 61, 59, 58],
-    explanations: [
-      "여섯 기본 키를 유지한 채 오른손 새끼손가락으로 low C를 누릅니다.",
-      "왼손 새끼손가락을 low C♯ 테이블로 옮깁니다. 나머지 손가락은 유지해요.",
-      "왼손 새끼손가락을 low B 키로 천천히 미끄러뜨립니다.",
-      "low B♭로 한 칸 더 이동합니다. 두 새끼손가락의 협응을 느리게 반복해요.",
-    ],
-  },
-  {
-    id: "octave-key",
-    title: "옥타브 키",
-    subtitle: "같은 기본 운지에 엄지 OK 더하기",
-    midis: [74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85],
-    explanations: Array.from({ length: 12 }, (_, index) =>
-      index === 0
-        ? "왼손 엄지로 옥타브 키를 누르면서 D5를 만듭니다. 아래 D와 손 모양을 비교해요."
-        : "옥타브 키는 유지하고 아래 음역에서 익힌 기본 손가락 순서를 반복합니다.",
-    ),
-  },
-  {
-    id: "side-key",
-    title: "사이드 키",
-    subtitle: "기본 B♭의 옆 키 reach",
-    midis: [70, 82],
-    explanations: [
-      "왼손 검지를 유지하고 오른손 검지를 사이드 B♭ 키로 뻗습니다.",
-      "옥타브 키를 더한 상태에서 같은 사이드 B♭ 동작을 반복합니다.",
-    ],
-  },
-  {
-    id: "palm-high",
-    title: "팜키 고음",
-    subtitle: "손끝 press와 첫마디 roll",
-    midis: [86, 87, 88, 89, 90],
-    explanations: [
-      "왼손 검지 첫마디를 palm D에 굴려 닿게 합니다. 손가락 길이는 늘어나지 않아요.",
-      "palm D를 유지하며 중지 첫마디로 palm E♭를 더합니다.",
-      "오른손 검지를 side E로 뻗어 E6을 만듭니다.",
-      "왼손 약지 첫마디로 palm F를 더해 F6을 만듭니다.",
-      "High F♯ 키가 있는 악기에서 오른손 중지로 해당 키를 더합니다.",
-    ],
-  },
-];
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sanitizeSavedSettings(raw: unknown): AppSettings {
+  if (!isPlainObject(raw)) return DEFAULT_SETTINGS;
+  // Saves from older releases get the newer defaults once (the tone that follows the fingering).
+  const parsed = upgradeSavedSettings(raw) as Record<string, unknown>;
+  const instrument = typeof parsed.instrument === "string" && parsed.instrument in SAX_INSTRUMENTS
+    ? (parsed.instrument as InstrumentId)
+    : DEFAULT_SETTINGS.instrument;
+  const accidental = typeof parsed.accidental === "string" && ACCIDENTAL_VALUES.has(parsed.accidental as AccidentalPreference)
+    ? (parsed.accidental as AccidentalPreference)
+    : DEFAULT_SETTINGS.accidental;
+  const view = typeof parsed.view === "string" && VIEW_VALUES.has(parsed.view as SaxophoneStageView)
+    ? (parsed.view as SaxophoneStageView)
+    : DEFAULT_SETTINGS.view;
+  const theme = typeof parsed.theme === "string" && THEME_VALUES.has(parsed.theme as ThemeChoice)
+    ? (parsed.theme as ThemeChoice)
+    : DEFAULT_SETTINGS.theme;
+  const highFSharpKey = typeof parsed.highFSharpKey === "string" && HIGH_FSHARP_VALUES.has(parsed.highFSharpKey as HighFSharpCapability)
+    ? (parsed.highFSharpKey as HighFSharpCapability)
+    : DEFAULT_SETTINGS.highFSharpKey;
+  const reducedMotion = typeof parsed.reducedMotion === "boolean" ? parsed.reducedMotion : DEFAULT_SETTINGS.reducedMotion;
+  const haptics = typeof parsed.haptics === "boolean" ? parsed.haptics : DEFAULT_SETTINGS.haptics;
+  const autoTone = typeof parsed.autoTone === "boolean" ? parsed.autoTone : DEFAULT_SETTINGS.autoTone;
+  const toneEngine: SaxSynthMode = parsed.toneEngine === "classic" ? "classic" : "model";
+  const referenceBasis = typeof parsed.referenceBasis === "string" && REFERENCE_BASIS_VALUES.has(parsed.referenceBasis as ReferenceBasis)
+    ? (parsed.referenceBasis as ReferenceBasis)
+    : DEFAULT_SETTINGS.referenceBasis;
+  const volume = typeof parsed.volume === "number" && Number.isFinite(parsed.volume)
+    ? Math.min(1, Math.max(0, parsed.volume))
+    : DEFAULT_SETTINGS.volume;
+  const animationSpeed = typeof parsed.animationSpeed === "string" && ANIMATION_SPEED_VALUES.has(parsed.animationSpeed as "normal" | "slow")
+    ? (parsed.animationSpeed as "normal" | "slow")
+    : DEFAULT_SETTINGS.animationSpeed;
+  const settingsRevision = typeof parsed.settingsRevision === "number" && Number.isFinite(parsed.settingsRevision)
+    ? parsed.settingsRevision
+    : SETTINGS_REVISION;
+
+  return {
+    instrument,
+    accidental,
+    view,
+    theme,
+    highFSharpKey,
+    reducedMotion,
+    haptics,
+    autoTone,
+    toneEngine,
+    referenceBasis,
+    volume,
+    animationSpeed,
+    settingsRevision,
+  };
+}
 
 const PAD_DEFINITIONS = [
   { pitchClass: 0, token: "1", sharp: "도 · C", flat: "도 · C", code: "Digit1" },
@@ -230,48 +215,6 @@ function pressedKeys(note: SaxNote): readonly string[] {
   return getPrimaryVariant(note).pressedKeyIds;
 }
 
-function nextDate(days: number): string {
-  const date = new Date();
-  date.setHours(0, 0, 0, 0);
-  date.setDate(date.getDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
-function seededShuffle<T>(items: readonly T[], seed: number): T[] {
-  const copy = [...items];
-  let state = seed >>> 0;
-  const random = () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 4294967296;
-  };
-  for (let index = copy.length - 1; index > 0; index -= 1) {
-    const swap = Math.floor(random() * (index + 1));
-    [copy[index], copy[swap]] = [copy[swap], copy[index]];
-  }
-  return copy;
-}
-
-function makePracticeQueue(notes: readonly SaxNote[], size = 10): number[] {
-  if (!notes.length) return [];
-  const seed = new Date().getFullYear() * 10000 + (new Date().getMonth() + 1) * 100 + new Date().getDate();
-  const shuffled = seededShuffle(notes, seed);
-  const queue: number[] = [];
-  for (let index = 0; index < size; index += 1) {
-    let midi = shuffled[index % shuffled.length].writtenMidi;
-    if (queue.length >= 2 && queue.at(-1) === midi && queue.at(-2) === midi && shuffled.length > 1) {
-      midi = shuffled[(index + 1) % shuffled.length].writtenMidi;
-    }
-    queue.push(midi);
-  }
-  return queue;
-}
-
-function makeChoices(answerMidi: number, notes: readonly SaxNote[], seed: number): number[] {
-  const others = seededShuffle(notes.filter((note) => note.writtenMidi !== answerMidi), answerMidi * 97 + seed);
-  const size = Math.min(4, notes.length);
-  return seededShuffle([answerMidi, ...others.slice(0, Math.max(0, size - 1)).map((note) => note.writtenMidi)], seed + 17);
-}
-
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.matches("input, textarea, select, [contenteditable='true']") || Boolean(target.closest("[role='dialog']"));
@@ -296,12 +239,13 @@ function SoundIcon({ on }: { on: boolean }) {
 export function SaxHandsApp() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsReady, setSettingsReady] = useState(false);
-  const [progress, setProgress] = useState<ProgressState>(EMPTY_PROGRESS);
+  const [progress, setProgress] = useState<LocalProgressV2>(EMPTY_PROGRESS);
   const [mode, setMode] = useState<AppMode>("explore");
   const [selectedMidi, setSelectedMidi] = useState(67);
   const [selectedOctave, setSelectedOctave] = useState(4);
   const [previousPressed, setPreviousPressed] = useState<readonly string[]>([]);
   const [replayToken, setReplayToken] = useState(0);
+  const [replaySpeedOverride, setReplaySpeedOverride] = useState<"slow" | null>(null);
   const [autoplay, setAutoplay] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("G4 운지를 표시했습니다.");
@@ -312,7 +256,7 @@ export function SaxHandsApp() {
   const [lessonIndex, setLessonIndex] = useState(0);
   const [lessonStep, setLessonStep] = useState(0);
   const [practiceKind, setPracticeKind] = useState<PracticeKind>("recall");
-  const [practiceQueue, setPracticeQueue] = useState<number[]>([]);
+  const [practiceQuestions, setPracticeQuestions] = useState<PracticeQuestion[]>([]);
   const [practiceIndex, setPracticeIndex] = useState(0);
   const [practiceRevealed, setPracticeRevealed] = useState(false);
   const [practiceSelected, setPracticeSelected] = useState<number | null>(null);
@@ -325,7 +269,13 @@ export function SaxHandsApp() {
   const currentPressedRef = useRef<readonly string[]>(pressedKeys(SAX_NOTES.find((note) => note.writtenMidi === 67) ?? SAX_NOTES[0]));
   const synthRef = useRef<SaxSynthEngine | null>(null);
   const toneEngineRef = useRef<SaxSynthMode>(DEFAULT_SETTINGS.toneEngine);
+  const volumeRef = useRef(DEFAULT_SETTINGS.volume);
+  const autoToneRef = useRef(DEFAULT_SETTINGS.autoTone);
+  const practiceAudioProtectedRef = useRef(false);
+  const playRequestIdRef = useRef(0);
   const autoToneTimerRef = useRef<number | null>(null);
+  const practiceSessionCountRef = useRef(0);
+  const requeuedNoteIdsRef = useRef<Set<string>>(new Set());
   const refreshingForUpdateRef = useRef(false);
 
   const capabilityProfile = useMemo<SaxCapabilityProfile>(
@@ -340,11 +290,20 @@ export function SaxHandsApp() {
   const soundingNames = writtenMidiToNames(soundingMidi, settings.accidental);
   const instrument = SAX_INSTRUMENTS[settings.instrument];
   const currentLesson = LESSONS[lessonIndex];
-  const lessonMidi = currentLesson.midis[lessonStep] ?? currentLesson.midis[0];
-  const practiceAnswerMidi = practiceQueue[practiceIndex] ?? selectedMidi;
-  const practiceDone = practiceQueue.length > 0 && practiceIndex >= practiceQueue.length;
-  const recognitionProtected = mode === "practice" && practiceKind === "recognition" && !practiceRevealed && !practiceDone;
-  const recallProtected = mode === "practice" && practiceKind === "recall" && !practiceRevealed && !practiceDone;
+  const supportedLessonSteps = useMemo(
+    () => getSupportedLessonSteps(currentLesson, capabilityProfile),
+    [capabilityProfile, currentLesson],
+  );
+  const safeLessonStep = Math.min(lessonStep, Math.max(0, supportedLessonSteps.length - 1));
+  const currentLessonStep = supportedLessonSteps[safeLessonStep];
+  const lessonNote = (currentLessonStep ? getNoteById(currentLessonStep.noteId) : undefined) ?? currentNote;
+  const lessonPreviousNote = currentLessonStep?.previousNoteId ? getNoteById(currentLessonStep.previousNoteId) ?? null : null;
+  const currentPracticeQuestion = practiceQuestions[practiceIndex] ?? null;
+  const practiceAnswerNote = currentPracticeQuestion ? getNoteById(currentPracticeQuestion.answerNoteId) : undefined;
+  const practiceAnswerMidi = practiceAnswerNote?.writtenMidi ?? selectedMidi;
+  const practiceDone = practiceQuestions.length > 0 && practiceIndex >= practiceQuestions.length;
+  const recognitionProtected = mode === "practice" && practiceKind === "recognition" && !practiceRevealed && !practiceDone && Boolean(currentPracticeQuestion);
+  const recallProtected = mode === "practice" && practiceKind === "recall" && !practiceRevealed && !practiceDone && Boolean(currentPracticeQuestion);
   const practiceAudioProtected = recognitionProtected || recallProtected;
   const answerVisibility: AnswerVisibility = recallProtected
     ? "recall-hidden"
@@ -357,26 +316,23 @@ export function SaxHandsApp() {
       try {
         const savedSettings = window.localStorage.getItem(SETTINGS_KEY);
         if (savedSettings) {
-          // Saves from older releases get the newer defaults once (the tone that follows the fingering).
-          const parsed = upgradeSavedSettings(JSON.parse(savedSettings) as Partial<AppSettings>);
-          const instrument = parsed.instrument && parsed.instrument in SAX_INSTRUMENTS
-            ? parsed.instrument
-            : DEFAULT_SETTINGS.instrument;
-          const volume = typeof parsed.volume === "number" && Number.isFinite(parsed.volume)
-            ? Math.min(1, Math.max(0, parsed.volume))
-            : DEFAULT_SETTINGS.volume;
-          const toneEngine: SaxSynthMode = parsed.toneEngine === "classic" ? "classic" : "model";
-          const autoTone = typeof parsed.autoTone === "boolean" ? parsed.autoTone : DEFAULT_SETTINGS.autoTone;
-          setSettings({ ...DEFAULT_SETTINGS, ...parsed, instrument, volume, toneEngine, autoTone });
+          const parsedRaw: unknown = JSON.parse(savedSettings);
+          if (isPlainObject(parsedRaw)) {
+            setSettings(sanitizeSavedSettings(parsedRaw));
+          } else {
+            setToast("저장된 설정을 읽지 못해 안전한 기본값으로 시작했습니다.");
+          }
         }
         else if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
           setSettings((current) => ({ ...current, reducedMotion: true }));
         }
-        const savedProgress = window.localStorage.getItem(PROGRESS_KEY);
-        if (savedProgress) {
-          const parsed = JSON.parse(savedProgress) as Partial<ProgressState>;
-          if (parsed.schemaVersion === 1) {
-            setProgress({ ...EMPTY_PROGRESS, ...parsed, notes: parsed.notes ?? {} });
+        const savedProgressV2 = window.localStorage.getItem(LOCAL_PROGRESS_STORAGE_KEY);
+        const rawProgress = savedProgressV2 ?? window.localStorage.getItem(LEGACY_PROGRESS_KEY);
+        if (rawProgress) {
+          const migrated = parseLocalProgress(rawProgress);
+          setProgress(migrated.progress);
+          if (migrated.status === "reset" && migrated.warningsKo[0]) {
+            setToast(migrated.warningsKo[0]);
           }
         }
       } catch {
@@ -400,15 +356,25 @@ export function SaxHandsApp() {
 
   useEffect(() => {
     if (!settingsReady) return;
-    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    try {
+      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore quota or storage restrictions in private browsing.
+    }
     document.documentElement.dataset.theme = settings.theme;
-    const dark = settings.theme === "dark" || (settings.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#171b1a" : "#f4efdf");
-  }, [settings, settingsReady]);
+    const themeColor = darkActive ? "#171b1a" : "#f4efdf";
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+      meta.setAttribute("content", themeColor);
+    });
+  }, [darkActive, settings, settingsReady]);
 
   useEffect(() => {
     if (!settingsReady) return;
-    window.localStorage.setItem(PROGRESS_KEY, JSON.stringify(progress));
+    try {
+      window.localStorage.setItem(LOCAL_PROGRESS_STORAGE_KEY, JSON.stringify(progress));
+    } catch {
+      // Ignore quota or storage restrictions in private browsing.
+    }
   }, [progress, settingsReady]);
 
   useEffect(() => {
@@ -465,7 +431,12 @@ export function SaxHandsApp() {
   }, [toast]);
 
   const getOrCreateSynth = useCallback(() => {
-    if (!synthRef.current) synthRef.current = createSaxSynthEngine({ mode: toneEngineRef.current });
+    if (!synthRef.current) {
+      synthRef.current = createSaxSynthEngine({
+        mode: toneEngineRef.current,
+        initialVolume: volumeRef.current,
+      });
+    }
     return synthRef.current;
   }, []);
 
@@ -480,6 +451,7 @@ export function SaxHandsApp() {
   );
 
   const stopVoices = useCallback(() => {
+    playRequestIdRef.current += 1;
     if (autoToneTimerRef.current !== null) {
       window.clearTimeout(autoToneTimerRef.current);
       autoToneTimerRef.current = null;
@@ -488,26 +460,40 @@ export function SaxHandsApp() {
   }, []);
 
   const playTone = useCallback(
-    async (writtenMidi: number) => {
+    async (writtenMidi: number, options?: { fromAutoTone?: boolean }) => {
+      const fromAutoTone = options?.fromAutoTone === true;
+      const requestId = (playRequestIdRef.current += 1);
+      if (volumeRef.current <= 0) {
+        synthRef.current?.setVolume(0);
+        return;
+      }
       const synth = getOrCreateSynth();
       if (!synth) {
-        setToast("이 브라우저에서는 색소폰 합성음을 재생할 수 없습니다.");
+        if (!fromAutoTone) setToast("이 브라우저에서는 색소폰 합성음을 재생할 수 없습니다.");
         return;
       }
       synth.setMode(settings.toneEngine);
-      synth.setVolume(settings.volume);
-      if (!(await synth.ensureRunning())) {
-        setToast("브라우저의 오디오 재생 허용 후 다시 눌러 주세요.");
+      synth.setVolume(volumeRef.current);
+      const running = await synth.ensureRunning();
+      if (requestId !== playRequestIdRef.current || document.hidden) return;
+      if (fromAutoTone && (!autoToneRef.current || practiceAudioProtectedRef.current)) return;
+      if (!running) {
+        if (!fromAutoTone) setToast("브라우저의 오디오 재생 허용 후 다시 눌러 주세요.");
+        return;
+      }
+      if (volumeRef.current <= 0) {
+        synth.setVolume(0);
         return;
       }
       try {
+        synth.stopAll();
         synth.play(toneNote(writtenMidi));
       } catch {
         synth.stopAll();
-        setToast("오디오 장치를 준비하지 못했습니다. 잠시 후 다시 눌러 주세요.");
+        if (!fromAutoTone) setToast("오디오 장치를 준비하지 못했습니다. 잠시 후 다시 눌러 주세요.");
       }
     },
-    [getOrCreateSynth, settings.toneEngine, settings.volume, toneNote],
+    [getOrCreateSynth, settings.toneEngine, toneNote],
   );
 
   /**
@@ -521,29 +507,37 @@ export function SaxHandsApp() {
         window.clearTimeout(autoToneTimerRef.current);
         autoToneTimerRef.current = null;
       }
-      const synth = getOrCreateSynth();
-      if (synth) {
-        synth.setMode(settings.toneEngine);
-        synth.setVolume(settings.volume);
-        void synth.ensureRunning();
-        // SaxTone 3.0 computes the note in small slices while the hand moves, so the tone starts on time.
-        if (settings.volume > 0) void synth.prepare(toneNote(midi));
+      if (volumeRef.current > 0) {
+        const synth = getOrCreateSynth();
+        if (synth) {
+          synth.setMode(settings.toneEngine);
+          synth.setVolume(volumeRef.current);
+          void synth.ensureRunning();
+          // SaxTone 3.0 computes the note in small slices while the hand moves, so the tone starts on time.
+          void synth.prepare(toneNote(midi));
+        }
       }
       autoToneTimerRef.current = window.setTimeout(() => {
         autoToneTimerRef.current = null;
-        void playTone(midi);
+        void playTone(midi, { fromAutoTone: true });
       }, settings.reducedMotion ? 0 : settings.animationSpeed === "slow" ? 620 : 430);
     },
-    [getOrCreateSynth, playTone, settings.animationSpeed, settings.reducedMotion, settings.toneEngine, settings.volume, toneNote],
+    [getOrCreateSynth, playTone, settings.animationSpeed, settings.reducedMotion, settings.toneEngine, toneNote],
   );
 
   const selectNote = useCallback(
-    (midi: number, source: SelectionSource) => {
+    (
+      midi: number,
+      source: SelectionSource,
+      practiceKindOverride?: PracticeKind,
+      profileOverride?: SaxCapabilityProfile,
+    ) => {
       const note = getNoteByWrittenMidi(midi);
       if (!note) return false;
-      const support = getNoteSupport(note, capabilityProfile);
+      const effectiveProfile = profileOverride ?? capabilityProfile;
+      const support = getNoteSupport(note, effectiveProfile);
       if (!support.supported) {
-        setToast(settings.highFSharpKey === "no" ? "이 악기 설정에서는 High F♯ 키가 필요한 F♯6을 사용할 수 없습니다." : "F♯6을 보려면 악기에 High F♯ 키가 있는지 설정에서 확인해 주세요.");
+        setToast(effectiveProfile.highFSharpKey === "no" ? "이 악기 설정에서는 High F♯ 키가 필요한 F♯6을 사용할 수 없습니다." : "F♯6을 보려면 악기에 High F♯ 키가 있는지 설정에서 확인해 주세요.");
         return false;
       }
       setPreviousPressed([...currentPressedRef.current]);
@@ -551,25 +545,35 @@ export function SaxHandsApp() {
       currentPressedRef.current = nextPressed;
       setSelectedMidi(midi);
       setSelectedOctave(Math.floor(midi / 12) - 1);
-      setReplayToken((token) => token + 1);
+      setReplaySpeedOverride(null);
       if (source !== "autoplay") setAutoplay(false);
       const name = writtenMidiToNames(midi, settings.accidental).display;
-      setAnnouncement(`${name}, ${writtenMidiToFixedDo(midi)} 운지를 표시했습니다.`);
+      const isPractice = source === "practice";
+      if (isPractice) {
+        const effectiveKind = practiceKindOverride ?? practiceKind;
+        setAnnouncement(
+          effectiveKind === "recognition"
+            ? "새 손 모양 인식 문제입니다. 손가락과 눌린 키를 보고 음을 고르세요."
+            : `${name}, ${writtenMidiToFixedDo(midi)} 운지 회상 문제입니다. 먼저 손 모양을 떠올려 보세요.`,
+        );
+      } else {
+        setAnnouncement(`${name}, ${writtenMidiToFixedDo(midi)} 운지를 표시했습니다.`);
+      }
       if (settings.haptics) navigator.vibrate?.(HAPTIC_MS);
       if (autoToneTimerRef.current !== null) {
         window.clearTimeout(autoToneTimerRef.current);
         autoToneTimerRef.current = null;
       }
       // A practice question does not give its answer away: the tone follows once the answer is shown.
-      if (settings.autoTone && source !== "practice" && !practiceAudioProtected) {
+      if (settings.autoTone && !isPractice && !practiceAudioProtected) {
         scheduleAutoTone(midi);
-      } else if (synthRef.current && settings.volume > 0 && source !== "practice" && !practiceAudioProtected) {
+      } else if (synthRef.current && settings.volume > 0 && !isPractice && !practiceAudioProtected) {
         // The learner has used sound before: have the note ready for the listen button as well.
         void synthRef.current.prepare(toneNote(midi));
       }
       return true;
     },
-    [capabilityProfile, practiceAudioProtected, scheduleAutoTone, settings.accidental, settings.autoTone, settings.highFSharpKey, settings.haptics, settings.volume, toneNote],
+    [capabilityProfile, practiceAudioProtected, practiceKind, scheduleAutoTone, settings.accidental, settings.autoTone, settings.haptics, settings.volume, toneNote],
   );
 
   /** Switches the tone that follows the fingering on or off (the sound button in the playback row and the setting). */
@@ -629,8 +633,17 @@ export function SaxHandsApp() {
   }, [stopVoices]);
 
   useEffect(() => {
+    volumeRef.current = settings.volume;
     synthRef.current?.setVolume(settings.volume);
   }, [settings.volume]);
+
+  useEffect(() => {
+    autoToneRef.current = settings.autoTone;
+  }, [settings.autoTone]);
+
+  useEffect(() => {
+    practiceAudioProtectedRef.current = practiceAudioProtected;
+  }, [practiceAudioProtected]);
 
   useEffect(() => {
     toneEngineRef.current = settings.toneEngine;
@@ -650,22 +663,27 @@ export function SaxHandsApp() {
     // gesture.  The tone follows the fingering, also while the automatic playback moves on by itself, so
     // the first gesture on the page wakes the audio up; later notes then need no further permission.
     if (!settings.autoTone) return;
+    if (synthRef.current?.context.state === "running") return;
     const gestures = ["pointerup", "touchend", "click", "keydown"] as const;
     const stopListening = () => gestures.forEach((name) => document.removeEventListener(name, wake, true));
     function wake() {
+      if (synthRef.current?.context.state === "running") {
+        stopListening();
+        return;
+      }
       const synth = getOrCreateSynth();
       if (!synth) {
         stopListening();
         return;
       }
-      synth.setVolume(settings.volume);
+      synth.setVolume(volumeRef.current);
       void synth.ensureRunning().then((running) => {
         if (running) stopListening();
       });
     }
     gestures.forEach((name) => document.addEventListener(name, wake, { capture: true, passive: true }));
     return stopListening;
-  }, [getOrCreateSynth, settings.autoTone, settings.volume]);
+  }, [getOrCreateSynth, settings.autoTone]);
 
   useEffect(() => () => {
     if (autoToneTimerRef.current !== null) window.clearTimeout(autoToneTimerRef.current);
@@ -674,9 +692,45 @@ export function SaxHandsApp() {
     void synth?.dispose();
   }, []);
 
+  const moveLesson = useCallback(
+    (delta: -1 | 1) => {
+      if (!currentLessonStep) return;
+      if (delta === -1) {
+        if (safeLessonStep === 0) return;
+        const previousIndex = safeLessonStep - 1;
+        const previousNote = getNoteById(supportedLessonSteps[previousIndex].noteId);
+        setLessonStep(previousIndex);
+        if (previousNote) selectNote(previousNote.writtenMidi, "lesson");
+        return;
+      }
+      setProgress((current) => completeLessonStep(current, currentLessonStep.id, currentLesson.id));
+      if (safeLessonStep < supportedLessonSteps.length - 1) {
+        const nextIndex = safeLessonStep + 1;
+        const nextNote = getNoteById(supportedLessonSteps[nextIndex].noteId);
+        setLessonStep(nextIndex);
+        if (nextNote) selectNote(nextNote.writtenMidi, "lesson");
+      } else {
+        setToast("레슨을 완료했습니다. 천천히 다시 반복해도 좋아요.");
+        setAnnouncement(`${currentLesson.title} 레슨을 완료했습니다.`);
+      }
+    },
+    [currentLesson.id, currentLesson.title, currentLessonStep, safeLessonStep, selectNote, supportedLessonSteps],
+  );
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.altKey || event.metaKey || isEditableTarget(event.target) || settingsOpen) return;
+      if (mode === "practice") return;
+      if (mode === "learn") {
+        if (event.code === "ArrowLeft") {
+          event.preventDefault();
+          moveLesson(-1);
+        } else if (event.code === "ArrowRight") {
+          event.preventDefault();
+          moveLesson(1);
+        }
+        return;
+      }
       if (event.code === "ArrowLeft") {
         event.preventDefault();
         moveNote(-1, "previous");
@@ -709,7 +763,7 @@ export function SaxHandsApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [moveNote, selectNote, selectedOctave, settingsOpen]);
+  }, [mode, moveLesson, moveNote, selectNote, selectedOctave, settingsOpen]);
 
   useEffect(() => {
     const content = appContentRef.current;
@@ -749,45 +803,91 @@ export function SaxHandsApp() {
   const openMode = (nextMode: AppMode) => {
     setMode(nextMode);
     setAutoplay(false);
-    if (nextMode === "learn") selectNote(lessonMidi, "lesson");
-    if (nextMode === "practice" && practiceQueue.length === 0) startPractice(practiceKind);
+    if (nextMode === "learn") selectNote(lessonNote.writtenMidi, "lesson");
+    if (nextMode === "practice") {
+      if (practiceQuestions.length === 0) startPractice(practiceKind);
+      else if (!practiceDone) selectNote(practiceAnswerMidi, "practice", practiceKind);
+    }
   };
 
   const chooseLesson = (index: number) => {
+    const nextSteps = getSupportedLessonSteps(LESSONS[index], capabilityProfile);
     setLessonIndex(index);
     setLessonStep(0);
-    const firstSupported = LESSONS[index].midis.find((midi) => getNoteSupport(midi, capabilityProfile).supported);
-    if (firstSupported !== undefined) selectNote(firstSupported, "lesson");
+    const firstNote = nextSteps[0] ? getNoteById(nextSteps[0].noteId) : undefined;
+    if (firstNote) selectNote(firstNote.writtenMidi, "lesson");
   };
 
-  const moveLesson = (delta: -1 | 1) => {
-    const candidate = Math.min(currentLesson.midis.length - 1, Math.max(0, lessonStep + delta));
-    let next = candidate;
-    while (next >= 0 && next < currentLesson.midis.length && !getNoteSupport(currentLesson.midis[next], capabilityProfile).supported) next += delta;
-    if (next < 0 || next >= currentLesson.midis.length) {
-      if (delta === 1) {
-        setProgress((current) => ({
-          ...current,
-          completedLessonIds: [...new Set([...current.completedLessonIds, currentLesson.id])],
-          updatedAt: new Date().toISOString(),
-        }));
-        setToast("레슨을 완료했습니다. 천천히 다시 반복해도 좋아요.");
+  const startPractice = useCallback(
+    (
+      kind: PracticeKind,
+      profileOverride?: SaxCapabilityProfile,
+      progressOverride?: LocalProgressV2,
+    ) => {
+      practiceSessionCountRef.current += 1;
+      requeuedNoteIdsRef.current = new Set();
+      const activeProfile = profileOverride ?? capabilityProfile;
+      const activeProgress = progressOverride ?? progress;
+      const session = buildPracticeSession(SAX_NOTES, {
+        length: 10,
+        mode: kind,
+        order: "random",
+        seed: `${Date.now()}-${practiceSessionCountRef.current}-${kind}`,
+        includeUnreviewed: true,
+        capabilityProfile: activeProfile,
+        dueCards: activeProgress.cards,
+      });
+      setPracticeKind(kind);
+      setPracticeIndex(0);
+      setPracticeRevealed(false);
+      setPracticeSelected(null);
+      if (session.status === "empty") {
+        setPracticeQuestions([]);
+        return;
+      }
+      const questions = [...session.questions];
+      setPracticeQuestions(questions);
+      const firstNote = getNoteById(questions[0].answerNoteId);
+      if (firstNote) selectNote(firstNote.writtenMidi, "practice", kind, activeProfile);
+    },
+    [capabilityProfile, progress, selectNote],
+  );
+
+  const changeHighFSharpKey = (nextValue: HighFSharpCapability) => {
+    const nextProfile: SaxCapabilityProfile = { highFSharpKey: nextValue };
+    setSettings((current) => ({ ...current, highFSharpKey: nextValue }));
+    if (nextValue === "yes") return;
+
+    const highFSharpId = `written-${HIGH_FSHARP_WRITTEN_MIDI}`;
+    const hasStalePractice = practiceQuestions.slice(practiceIndex).some(
+      (question) => question.answerNoteId === highFSharpId || question.choiceNoteIds.includes(highFSharpId),
+    );
+    if (mode === "practice" && hasStalePractice) {
+      startPractice(practiceKind, nextProfile);
+      setToast("High F♯ 설정이 바뀌어 F♯6을 제외한 새 연습 세션을 시작했습니다.");
+      return;
+    }
+    if (hasStalePractice) {
+      setPracticeQuestions([]);
+      setPracticeIndex(0);
+      setPracticeRevealed(false);
+      setPracticeSelected(null);
+    }
+    if (mode === "learn") {
+      const nextSteps = getSupportedLessonSteps(currentLesson, nextProfile);
+      const clampedStep = Math.min(lessonStep, Math.max(0, nextSteps.length - 1));
+      if (clampedStep !== lessonStep || selectedMidi === HIGH_FSHARP_WRITTEN_MIDI) {
+        setLessonStep(clampedStep);
+        const fallbackNote = nextSteps[clampedStep] ? getNoteById(nextSteps[clampedStep].noteId) : undefined;
+        if (fallbackNote) selectNote(fallbackNote.writtenMidi, "lesson", undefined, nextProfile);
       }
       return;
     }
-    setLessonStep(next);
-    selectNote(currentLesson.midis[next], "lesson");
+    if (selectedMidi === HIGH_FSHARP_WRITTEN_MIDI) {
+      selectNote(89, "restore", undefined, nextProfile);
+      setToast("High F♯ 설정 변경으로 F6 운지로 이동했습니다.");
+    }
   };
-
-  function startPractice(kind: PracticeKind) {
-    const queue = makePracticeQueue(supportedNotes, 10);
-    setPracticeKind(kind);
-    setPracticeQueue(queue);
-    setPracticeIndex(0);
-    setPracticeRevealed(false);
-    setPracticeSelected(null);
-    if (queue[0] !== undefined) selectNote(queue[0], "practice");
-  }
 
   const revealPractice = () => {
     setPracticeRevealed(true);
@@ -804,52 +904,55 @@ export function SaxHandsApp() {
     if (settings.autoTone) scheduleAutoTone(practiceAnswerMidi);
   };
 
-  const gradePractice = (grade: Grade) => {
-    const noteId = `written-${practiceAnswerMidi}`;
-    const now = new Date().toISOString();
-    setProgress((current) => {
-      const before = current.notes[noteId] ?? { box: 1, seen: 0, correct: 0, again: 0, lastSeen: "", nextDue: "" };
-      const nextBox = grade === "again" ? 1 : grade === "hard" ? Math.max(1, before.box - 1) : Math.min(5, before.box + 1);
-      const intervals = [0, 1, 3, 7, 14, 30];
-      return {
-        ...current,
-        notes: {
-          ...current.notes,
-          [noteId]: {
-            box: nextBox,
-            seen: before.seen + 1,
-            correct: before.correct + (grade === "good" ? 1 : 0),
-            again: before.again + (grade === "again" ? 1 : 0),
-            lastSeen: now,
-            nextDue: nextDate(intervals[nextBox]),
-          },
-        },
-        updatedAt: now,
-      };
-    });
+  const gradePractice = (grade: SelfGrade) => {
+    if (!currentPracticeQuestion) return;
+    const noteId = currentPracticeQuestion.answerNoteId;
+    const graded = gradeLeitnerCard(noteId, progress.cards[noteId], grade);
+    setProgress((current) => saveLeitnerCard(current, graded.card));
+    const nextQuestions = [...practiceQuestions];
+    if (graded.requeueInCurrentSession && !requeuedNoteIdsRef.current.has(noteId)) {
+      requeuedNoteIdsRef.current.add(noteId);
+      const insertAt = Math.min(
+        nextQuestions.length,
+        practiceIndex + 1 + (graded.requeueAfterQuestions ?? 3),
+      );
+      nextQuestions.splice(insertAt, 0, {
+        ...currentPracticeQuestion,
+        id: `${currentPracticeQuestion.id}-requeue-${nextQuestions.length}`,
+      });
+      setPracticeQuestions(nextQuestions);
+    }
     const nextIndex = practiceIndex + 1;
     setPracticeIndex(nextIndex);
     setPracticeRevealed(false);
     setPracticeSelected(null);
-    if (nextIndex < practiceQueue.length) selectNote(practiceQueue[nextIndex], "practice");
+    if (nextIndex < nextQuestions.length) {
+      const nextNote = getNoteById(nextQuestions[nextIndex].answerNoteId);
+      if (nextNote) selectNote(nextNote.writtenMidi, "practice", practiceKind);
+    } else {
+      setAnnouncement("연습 세션을 완료했습니다.");
+    }
   };
 
-  const lessonPreviousMidi = lessonStep > 0 ? currentLesson.midis[lessonStep - 1] : null;
-  const lessonPreviousPressed = lessonPreviousMidi === null ? [] : pressedKeys(getNoteByWrittenMidi(lessonPreviousMidi) ?? currentNote);
-  const lessonPressedSet = new Set(currentPressed);
-  const lessonPreviousSet = new Set(lessonPreviousPressed);
-  const addedKeys = currentPressed.filter((key) => !lessonPreviousSet.has(key));
-  const releasedKeys = lessonPreviousPressed.filter((key) => !lessonPressedSet.has(key));
+  const lessonDiff = diffNotes(lessonPreviousNote, lessonNote);
+  const addedKeys = lessonDiff.pressedKeyIds;
+  const releasedKeys = lessonDiff.releasedKeyIds;
   const practiceChoices = useMemo(
-    () => makeChoices(practiceAnswerMidi, supportedNotes, practiceIndex),
-    [practiceAnswerMidi, practiceIndex, supportedNotes],
+    () => (currentPracticeQuestion?.choiceNoteIds ?? [])
+      .map((id) => getNoteById(id)?.writtenMidi)
+      .filter((midi): midi is number => midi !== undefined),
+    [currentPracticeQuestion],
   );
   const filteredChartNotes = useMemo(() => {
     const query = chartSearch.trim().toLocaleLowerCase("ko");
     if (!query) return SAX_NOTES;
     return SAX_NOTES.filter((note) => {
       const names = writtenMidiToNames(note.writtenMidi, settings.accidental);
-      return `${names.display} ${writtenMidiToFixedDo(note.writtenMidi)} ${note.sourceSeed.short}`.toLocaleLowerCase("ko").includes(query);
+      const sharpAscii = names.sharp.replace(/♯/g, "#");
+      const flatAscii = names.flat.replace(/♭/g, "b");
+      return `${names.display} ${names.ascii} ${names.sharp} ${names.flat} ${sharpAscii} ${flatAscii} ${writtenMidiToFixedDo(note.writtenMidi)} ${note.sourceSeed.short} ${note.sourceSeed.label}`
+        .toLocaleLowerCase("ko")
+        .includes(query);
     });
   }, [chartSearch, settings.accidental]);
 
@@ -933,7 +1036,7 @@ export function SaxHandsApp() {
                       reducedMotion={settings.reducedMotion}
                       answerVisibility={answerVisibility}
                       replayToken={replayToken}
-                      animationSpeed={settings.animationSpeed}
+                      animationSpeed={replaySpeedOverride ?? settings.animationSpeed}
                     />
                   )}
                   {answerVisibility !== "recall-hidden" && <span className="stage-caption">{settings.view === "player" ? "연주자 시점" : "거울 시점"} · {settings.reducedMotion ? "정적 전환" : settings.animationSpeed === "slow" ? "느리게" : "보통"}</span>}
@@ -958,7 +1061,10 @@ export function SaxHandsApp() {
                     <span className="tb-icon" aria-hidden="true">←</span>
                     <span className="tb-label">이전</span>
                   </button>
-                  <button type="button" onClick={() => setReplayToken((token) => token + 1)}>
+                  <button type="button" onClick={() => {
+                    setReplaySpeedOverride(null);
+                    setReplayToken((token) => token + 1);
+                  }}>
                     <span className="tb-icon" aria-hidden="true">↻</span>
                     <span className="tb-label">다시</span>
                   </button>
@@ -1042,24 +1148,29 @@ export function SaxHandsApp() {
                       </header>
                       <div className="lesson-list" aria-label="레슨 선택">
                         {LESSONS.map((lesson, index) => (
-                          <button key={lesson.id} className="lesson-chip" type="button" aria-pressed={lessonIndex === index} onClick={() => chooseLesson(index)}>{index + 1}. {lesson.title}{progress.completedLessonIds.includes(lesson.id) ? " ✓" : ""}</button>
+                          <button key={lesson.id} className="lesson-chip" type="button" aria-pressed={lessonIndex === index} onClick={() => chooseLesson(index)}>{index + 1}. {lesson.title}{isLessonCompleted(lesson, progress.completedStepIds, capabilityProfile) ? " ✓" : ""}</button>
                         ))}
                       </div>
                       <article className="lesson-body">
-                        <progress className="lesson-progress" max={currentLesson.midis.length} value={lessonStep + 1}>{lessonStep + 1}/{currentLesson.midis.length}</progress>
-                        <p className="eyebrow">레슨 {lessonIndex + 1} · {lessonStep + 1}/{currentLesson.midis.length}</p>
-                        <h3 className="lesson-title">{currentLesson.title}</h3>
-                        <p className="lesson-copy">{currentLesson.explanations[lessonStep]}</p>
+                        <progress className="lesson-progress" max={Math.max(1, supportedLessonSteps.length)} value={safeLessonStep + 1}>{safeLessonStep + 1}/{supportedLessonSteps.length}</progress>
+                        <p className="eyebrow">레슨 {lessonIndex + 1} · {safeLessonStep + 1}/{supportedLessonSteps.length}</p>
+                        <h3 className="lesson-title">{currentLessonStep?.title ?? currentLesson.title}</h3>
+                        <p className="lesson-copy">{currentLessonStep?.explanationKo ?? currentLesson.summaryKo}</p>
                         <ul className="change-list">
                           {addedKeys.map((key) => <li key={`add-${key}`}><span className="change-dot" />누르기 · {KEY_KOREAN[key] ?? key}</li>)}
                           {releasedKeys.map((key) => <li key={`release-${key}`}><span className="change-dot" />떼기 · {KEY_KOREAN[key] ?? key}</li>)}
                           {!addedKeys.length && !releasedKeys.length && <li><span className="change-dot" />기준 자세를 편안하게 확인합니다.</li>}
                         </ul>
-                        {lessonMidi === 90 && settings.highFSharpKey !== "yes" && <p className="feedback">이 단계는 High F♯ 키가 있는 악기에서 사용할 수 있습니다. 설정에서 악기를 확인하거나 F6까지 완료하세요.</p>}
+                        {currentLesson.id === "lesson-palm-high" && settings.highFSharpKey !== "yes" && safeLessonStep === supportedLessonSteps.length - 1 && (
+                          <p className="feedback">High F♯ 키가 있는 악기는 설정에서 해당 옵션을 켜면 F♯6 단계까지 학습할 수 있습니다.</p>
+                        )}
                         <div className="inline-actions">
-                          <button className="secondary-button" type="button" disabled={lessonStep === 0} onClick={() => moveLesson(-1)}>이전 단계</button>
-                          <button className="secondary-button" type="button" onClick={() => setReplayToken((token) => token + 1)}>느리게 다시</button>
-                          <button className="primary-button" type="button" onClick={() => moveLesson(1)}>{lessonStep === currentLesson.midis.length - 1 ? "레슨 완료" : "다음 단계"}</button>
+                          <button className="secondary-button" type="button" disabled={safeLessonStep === 0} onClick={() => moveLesson(-1)}>이전 단계</button>
+                          <button className="secondary-button" type="button" onClick={() => {
+                            setReplaySpeedOverride("slow");
+                            setReplayToken((token) => token + 1);
+                          }}>느리게 다시</button>
+                          <button className="primary-button" type="button" onClick={() => moveLesson(1)}>{safeLessonStep === supportedLessonSteps.length - 1 ? "레슨 완료" : "다음 단계"}</button>
                         </div>
                       </article>
                     </div>
@@ -1069,7 +1180,7 @@ export function SaxHandsApp() {
                     <div className="practice-layout">
                       <header className="panel-header">
                         <div><h2>부담 없이 회상하기</h2><p>정답을 보기 전 손 모양을 먼저 떠올립니다.</p></div>
-                        <span className="status-badge">seed · {Math.min(practiceIndex + 1, 10)}/10</span>
+                        <span className="status-badge">seed · {practiceQuestions.length ? Math.min(practiceIndex + 1, practiceQuestions.length) : 0}/{practiceQuestions.length || 10}</span>
                       </header>
                       <div className="segmented" aria-label="문제 유형">
                         <button type="button" aria-pressed={practiceKind === "recall"} onClick={() => startPractice("recall")}>운지 회상</button>
@@ -1077,10 +1188,10 @@ export function SaxHandsApp() {
                       </div>
                       {practiceDone ? (
                         <article className="practice-card">
-                          <div className="practice-prompt"><div><span className="practice-note">완료</span><p className="practice-copy">열 문제를 끝냈습니다. 숙련도를 단정하지 않고, 다시 볼 음을 다음 세션에 섞어 드려요.</p></div></div>
+                          <div className="practice-prompt"><div><span className="practice-note">완료</span><p className="practice-copy">{practiceQuestions.length}문제를 끝냈습니다. 숙련도를 단정하지 않고, 다시 볼 음을 다음 세션에 섞어 드려요.</p></div></div>
                           <button className="primary-button" type="button" onClick={() => startPractice(practiceKind)}>새 10문제 시작</button>
                         </article>
-                      ) : practiceQueue.length === 0 ? (
+                      ) : practiceQuestions.length === 0 ? (
                         <article className="practice-card"><p className="practice-copy">현재 악기 설정에서 출제할 음이 없습니다. High F♯ 설정 또는 음역을 확인해 주세요.</p></article>
                       ) : (
                         <article className="practice-card">
@@ -1164,7 +1275,7 @@ export function SaxHandsApp() {
               </header>
               <div className="settings-grid">
                 <div className="setting-row"><label htmlFor="setting-instrument">악기<small>운지는 같고 실음만 달라집니다.</small></label><select id="setting-instrument" value={settings.instrument} onChange={(event) => setSettings((current) => ({ ...current, instrument: event.target.value as InstrumentId }))}>{(Object.keys(SAX_INSTRUMENTS) as InstrumentId[]).map((id) => <option key={id} value={id}>{SAX_INSTRUMENTS[id].koreanName}</option>)}</select></div>
-                <div className="setting-row"><label htmlFor="setting-high-fsharp">High F♯ 키<small>없음/모름이면 F♯6을 출제하지 않습니다.</small></label><select id="setting-high-fsharp" value={settings.highFSharpKey} onChange={(event) => setSettings((current) => ({ ...current, highFSharpKey: event.target.value as HighFSharpCapability }))}><option value="unknown">모름</option><option value="yes">있음</option><option value="no">없음</option></select></div>
+                <div className="setting-row"><label htmlFor="setting-high-fsharp">High F♯ 키<small>없음/모름이면 F♯6을 출제하지 않습니다.</small></label><select id="setting-high-fsharp" value={settings.highFSharpKey} onChange={(event) => changeHighFSharpKey(event.target.value as HighFSharpCapability)}><option value="unknown">모름</option><option value="yes">있음</option><option value="no">없음</option></select></div>
                 <div className="setting-row"><label htmlFor="setting-spelling">음이름 표기</label><select id="setting-spelling" value={settings.accidental} onChange={(event) => setSettings((current) => ({ ...current, accidental: event.target.value as AccidentalPreference }))}><option value="flat">플랫 우선</option><option value="sharp">샵 우선</option></select></div>
                 <div className="setting-row"><label htmlFor="setting-view">손 시점</label><select id="setting-view" value={settings.view} onChange={(event) => setSettings((current) => ({ ...current, view: event.target.value as SaxophoneStageView }))}><option value="player">연주자 시점</option><option value="mirror">거울 시점</option></select></div>
                 <div className="setting-row"><label htmlFor="setting-theme">화면 테마</label><select id="setting-theme" value={settings.theme} onChange={(event) => setSettings((current) => ({ ...current, theme: event.target.value as ThemeChoice }))}><option value="system">기기 설정</option><option value="light">라이트</option><option value="dark">다크</option></select></div>
@@ -1182,17 +1293,18 @@ export function SaxHandsApp() {
               <p className="keyboard-help">키보드 · ←/→ 반음 이동 · [ / ] 옥타브 · 숫자 1~7 자연음 · Shift+1/2/4/5/6 변화음</p>
               <div className="inline-actions">
                 <button className="secondary-button" type="button" onClick={() => {
-                  const blob = new Blob([JSON.stringify(progress, null, 2)], { type: "application/json" });
+                  const exportable = progress.updatedAt ? progress : { ...progress, updatedAt: new Date().toISOString() };
+                  const blob = new Blob([exportLocalProgressJson(exportable)], { type: "application/json" });
                   const url = URL.createObjectURL(blob);
                   const anchor = document.createElement("a");
                   anchor.href = url;
                   anchor.download = "saxhands-progress.json";
                   anchor.click();
-                  URL.revokeObjectURL(url);
+                  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
                 }}>진도 내보내기</button>
                 <button className="danger-button" type="button" onClick={() => {
                   if (window.confirm("저장된 레슨과 연습 진도를 초기화할까요?")) {
-                    setProgress({ ...EMPTY_PROGRESS, updatedAt: new Date().toISOString() });
+                    setProgress(createEmptyLocalProgress());
                     setToast("기기에 저장된 진도를 초기화했습니다.");
                   }
                 }}>진도 초기화</button>

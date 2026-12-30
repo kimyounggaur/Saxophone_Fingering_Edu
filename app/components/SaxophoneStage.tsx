@@ -213,7 +213,7 @@ function IllustratedSaxophoneStage({
     )
   }
 
-  const showChange = transition.key > 0
+  const showChange = transition.key > 0 && answerVisibility !== "recognition-blind"
   const previousSet = new Set(previous)
   const pressedSet = new Set(pressed)
   const added = showChange ? pressed.filter((keyId) => !previousSet.has(keyId)) : []
@@ -347,7 +347,7 @@ function IllustratedSaxophoneStage({
                 옥타브
               </text>
             )}
-            {chips.map((chip) => (
+            {answerVisibility !== "recognition-blind" && chips.map((chip) => (
               <g key={chip.keyId} className={classes("sx-chip", chip.estimate && "sx-chip--estimate")}>
                 <line className="sx-chip__leader" x1={mapX(chip.edgeX)} y1={chip.y} x2={mapX(chip.anchorX)} y2={chip.anchorY} />
                 <rect className="sx-chip__box" x={mapX(chip.x) - chip.width / 2} y={chip.y - chip.height / 2} width={chip.width} height={chip.height} rx={chip.height / 2} />

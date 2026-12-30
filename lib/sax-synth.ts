@@ -64,6 +64,8 @@ export interface SaxSynthEngineOptions {
   readonly prefetch?: boolean;
   /** Longest model note in seconds (default 3.2, at most 8, the renderer's limit).  Offline rendering of long notes raises it. */
   readonly maxNoteSeconds?: number;
+  /** Initial master volume (0..1) applied immediately to the gain node before any note plays. */
+  readonly initialVolume?: number;
 }
 
 /** What `SaxSynthEngine` needs from a Web Audio context: live (`AudioContext`) or offline rendering. */
@@ -188,6 +190,11 @@ export const SAX_VOICE_PROFILES: Readonly<Record<SaxSynthInstrument, SaxVoicePro
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
+}
+
+function volumeToGain(volume: number): number {
+  const normalized = clamp(Number.isFinite(volume) ? volume : 0.18, 0, 1);
+  return normalized === 0 ? 0 : normalized ** 0.78 * 0.82;
 }
 
 function dbToAmplitude(decibels: number): number {
@@ -373,7 +380,8 @@ export class SaxSynthEngine {
     compressor.release.value = 0.18;
     this.dryGain.gain.value = 0.93;
     this.wetGain.gain.value = 0.075;
-    this.masterGain.gain.value = 0.2;
+    this.masterGain.gain.value =
+      options.initialVolume !== undefined ? volumeToGain(options.initialVolume) : 0.2;
     this.convolver.buffer = createRoomImpulse(context);
     this.convolver.normalize = true;
 
@@ -412,9 +420,14 @@ export class SaxSynthEngine {
 
   setVolume(volume: number): void {
     if (this.disposed) return;
-    const normalized = clamp(Number.isFinite(volume) ? volume : 0.18, 0, 1);
-    const perceptual = normalized === 0 ? 0 : normalized ** 0.78;
-    this.masterGain.gain.setTargetAtTime(perceptual * 0.82, this.context.currentTime, 0.018);
+    const targetGain = volumeToGain(volume);
+    const now = this.context.currentTime;
+    if (this.voices.length === 0 || this.context.state !== "running") {
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(targetGain, now);
+      return;
+    }
+    this.masterGain.gain.setTargetAtTime(targetGain, now, 0.018);
   }
 
   /**

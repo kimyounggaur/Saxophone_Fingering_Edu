@@ -7,7 +7,7 @@
  * represented as an expert-approved physical model.
  */
 
-import { SAX_KEYS as SOURCE_SAX_KEYS } from "./sax-data"
+import { SAX_KEYS as SOURCE_SAX_KEYS } from "./sax-data.ts"
 
 export const KEY_IDS = [
   "ok", "pD", "pEb", "pF", "frontF", "lh1", "bis", "lh2", "lh3",

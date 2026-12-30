@@ -3,7 +3,7 @@ import {
   type FingeringVariant,
   type SaxCapabilityProfile,
   type SaxNote,
-} from "./sax-data";
+} from "./sax-data.ts";
 
 export type LessonContentStatus = "draft-unreviewed" | "verified";
 export type ReplaySpeed = "normal" | "slow" | "step";
@@ -493,6 +493,47 @@ export function validateLessonDefinitions(
   return uniqueSorted(errors);
 }
 
+export const LEGACY_LESSON_ID_MAP: Readonly<Record<string, string>> = {
+  "open-left": "lesson-open-left-hand",
+  "right-basic": "lesson-right-hand",
+  "low-table": "lesson-low-register",
+  "octave-key": "lesson-octave-key",
+  "side-key": "lesson-side-key",
+  "palm-high": "lesson-palm-high",
+};
+
+export function isLessonStepSupported(
+  step: LessonStep,
+  profile: SaxCapabilityProfile,
+): boolean {
+  for (const capability of step.requiresCapabilities ?? []) {
+    if (capability === "high-fsharp-key") {
+      if (profile.highFSharpKey === "yes") continue;
+      return false;
+    }
+    return false;
+  }
+  return true;
+}
+
+export function getSupportedLessonSteps(
+  lesson: Lesson,
+  profile: SaxCapabilityProfile,
+): readonly LessonStep[] {
+  return lesson.steps.filter((step) => isLessonStepSupported(step, profile));
+}
+
+export function isLessonCompleted(
+  lesson: Lesson,
+  completedStepIds: readonly string[],
+  profile: SaxCapabilityProfile,
+): boolean {
+  const supported = getSupportedLessonSteps(lesson, profile);
+  if (supported.length === 0) return false;
+  const completed = new Set(completedStepIds);
+  return supported.every((step) => completed.has(step.id));
+}
+
 export type PracticeQuestionKind = "recall" | "recognition";
 export type PracticeMode = PracticeQuestionKind | "mixed";
 export type PracticeLength = 5 | 10 | 20;
@@ -643,6 +684,8 @@ export interface PracticeSessionOptions extends PracticeEligibilityFilter {
   mode?: PracticeMode;
   order?: PracticeOrder;
   seed?: number | string;
+  dueCards?: Readonly<Record<string, LeitnerCard>>;
+  now?: Date | string;
 }
 
 export type PracticeFallback = "empty" | "single-recall" | "reduced-choices" | "standard";
@@ -665,16 +708,38 @@ export interface ReadyPracticeSession {
 
 export type PracticeSession = EmptyPracticeSession | ReadyPracticeSession;
 
+function isNoteDueForReview(
+  note: SaxNote,
+  dueCards: Readonly<Record<string, LeitnerCard>>,
+  now: Date | string,
+): boolean {
+  const card = dueCards[note.id];
+  if (!card) return false;
+  return isLeitnerCardDue(card, now) || (card.box === 1 && card.again > 0);
+}
+
 function buildAnswerSequence(
   pool: readonly SaxNote[],
   length: number,
   order: PracticeOrder,
   random: () => number,
+  dueCards?: Readonly<Record<string, LeitnerCard>>,
+  now: Date | string = new Date(),
 ): SaxNote[] {
   const answers: SaxNote[] = [];
   let bag: SaxNote[] = [];
+  let firstBag = true;
   while (answers.length < length) {
-    if (bag.length === 0) bag = order === "random" ? shuffleWith(pool, random) : [...pool];
+    if (bag.length === 0) {
+      if (order === "random" && firstBag && dueCards) {
+        const duePool = pool.filter((note) => isNoteDueForReview(note, dueCards, now));
+        const restPool = pool.filter((note) => !isNoteDueForReview(note, dueCards, now));
+        bag = [...shuffleWith(duePool, random), ...shuffleWith(restPool, random)];
+      } else {
+        bag = order === "random" ? shuffleWith(pool, random) : [...pool];
+      }
+      firstBag = false;
+    }
     if (
       pool.length >= 2 &&
       answers.length >= 2 &&
@@ -711,7 +776,7 @@ export function buildPracticeSession(
   }
 
   const random = createSeededRandom(seed);
-  const answers = buildAnswerSequence(pool, length, order, random);
+  const answers = buildAnswerSequence(pool, length, order, random, options.dueCards, options.now);
   const questions = answers.map((answer, index): PracticeQuestion => {
     const requestedKind = mode === "mixed" ? (index % 2 === 0 ? "recall" : "recognition") : mode;
     const kind: PracticeQuestionKind = pool.length === 1 ? "recall" : requestedKind;
@@ -858,6 +923,13 @@ function validDateKey(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
+function extractDateKey(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const prefix = value.slice(0, 10);
+  return validDateKey(prefix) && !Number.isNaN(Date.parse(value)) ? prefix : null;
+}
+
 function sanitizeCard(noteId: string, raw: unknown, today: string): LeitnerCard | null {
   if (!isRecord(raw)) return null;
   const numericBox = typeof raw.box === "number" ? raw.box : 1;
@@ -868,7 +940,7 @@ function sanitizeCard(noteId: string, raw: unknown, today: string): LeitnerCard 
     seen: nonNegativeInteger(raw.seen),
     correct: nonNegativeInteger(raw.correct),
     again: nonNegativeInteger(raw.again),
-    lastSeen: validDateKey(raw.lastSeen) ? raw.lastSeen : null,
+    lastSeen: extractDateKey(raw.lastSeen),
     nextDue: validDateKey(raw.nextDue) ? raw.nextDue : today,
   };
 }
@@ -903,17 +975,31 @@ export function migrateLocalProgress(
     };
   }
 
-  const completedStepIds = Array.isArray(raw.completedStepIds)
-    ? uniqueSorted(raw.completedStepIds.filter((value): value is string => typeof value === "string"))
+  const migratedStepIds: string[] = Array.isArray(raw.completedStepIds)
+    ? raw.completedStepIds.filter((value): value is string => typeof value === "string")
     : [];
+  if (Array.isArray(raw.completedLessonIds)) {
+    for (const rawLessonId of raw.completedLessonIds) {
+      if (typeof rawLessonId !== "string") continue;
+      const canonicalId = LEGACY_LESSON_ID_MAP[rawLessonId] ?? rawLessonId;
+      const lesson: Lesson | undefined = LESSONS.find((candidate) => candidate.id === canonicalId);
+      if (!lesson) continue;
+      for (const step of lesson.steps) {
+        if (!step.optionalWhenUnsupported) migratedStepIds.push(step.id);
+      }
+    }
+  }
+  const completedStepIds = uniqueSorted(migratedStepIds);
   const lastLessonId = typeof raw.lastLessonId === "string" ? raw.lastLessonId : null;
   const legacyCards = isRecord(raw.cards)
     ? raw.cards
-    : isRecord(raw.noteProgress)
-      ? raw.noteProgress
-      : isRecord(raw.practice)
-        ? raw.practice
-        : {};
+    : isRecord(raw.notes)
+      ? raw.notes
+      : isRecord(raw.noteProgress)
+        ? raw.noteProgress
+        : isRecord(raw.practice)
+          ? raw.practice
+          : {};
   const cards: Record<string, LeitnerCard> = {};
   for (const [id, value] of Object.entries(legacyCards)) {
     const card = sanitizeCard(id, value, today);

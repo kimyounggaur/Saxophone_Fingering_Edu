@@ -56,7 +56,7 @@ export function writtenMidiToSpelledPitch(
 
 const STAFF_LEFT = 42;
 const STAFF_RIGHT = 174;
-const STAFF_BOTTOM_Y = 108;
+const STAFF_BOTTOM_Y = 114;
 const HALF_STEP_Y = 6;
 const E4_STAFF_STEP = 4 * 7 + LETTER_INDEX.E;
 const NOTE_X = 126;
@@ -118,14 +118,14 @@ export function StaffNote({
   const pitch = writtenMidiToSpelledPitch(writtenMidi, accidentalPreference);
   const noteY = staffYFromStep(pitch.staffStep);
   const ledgers = ledgerStaffSteps(pitch.staffStep);
-  const stemDown = noteY < 84;
+  const stemDown = noteY < 90;
   const accessibleTitle = titleKo ?? `기보음 ${pitch.accessibleNameKo}`;
 
   return (
     <svg
       className={className}
       style={{ display: "block", width: "100%", maxWidth: 300, height: "auto", ...style }}
-      viewBox="0 0 220 150"
+      viewBox="0 0 220 156"
       role="img"
       aria-labelledby={`${titleId} ${descriptionId}`}
       xmlns="http://www.w3.org/2000/svg"
@@ -159,16 +159,13 @@ export function StaffNote({
         ))}
       </g>
 
-      <text
-        aria-hidden="true"
-        x="47"
-        y="106"
-        fill="currentColor"
-        fontFamily="Georgia, 'Times New Roman', serif"
-        fontSize="66"
-      >
-        𝄞
-      </text>
+      <g aria-hidden="true" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
+        <path
+          d="M 60 124 C 60 130, 68 131, 67 122 L 63 57 C 62 47, 72 47, 71 58 C 70 68, 53 82, 53 98 C 53 110, 63 114, 72 109 C 80 104, 78 92, 68 90 C 60 89, 57 96, 61 103 C 64 107, 69 105, 69 100"
+          strokeWidth="2.8"
+        />
+        <circle cx="59.5" cy="123" r="2.6" fill="currentColor" stroke="none" />
+      </g>
 
       {pitch.accidental === "sharp" ? <SharpMark x={103} y={noteY} /> : null}
       {pitch.accidental === "flat" ? <FlatMark x={103} y={noteY} /> : null}
@@ -186,7 +183,7 @@ export function StaffNote({
         <text
           aria-hidden="true"
           x="181"
-          y="82"
+          y="88"
           fill="currentColor"
           fontFamily="system-ui, sans-serif"
           fontSize="17"
@@ -199,7 +196,7 @@ export function StaffNote({
       <text
         aria-hidden="true"
         x="181"
-        y="100"
+        y="106"
         fill="currentColor"
         fontFamily="system-ui, sans-serif"
         fontSize="9"

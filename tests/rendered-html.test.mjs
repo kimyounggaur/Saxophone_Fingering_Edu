@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
@@ -53,12 +54,15 @@ test("keeps the canonical fingering source coherent", async () => {
   assert.equal(SOURCE_DATA.chartConfigs.tenor.transpositionSemitones, 14);
   assert.equal(SOURCE_DATA.chartConfigs.soprano.transpositionSemitones, 2);
 
-  const checked = spawnSync(process.execPath, ["scripts/extract-source-data.mjs", "--check"], {
-    cwd: new URL("../", import.meta.url),
-    encoding: "utf8",
-  });
-  assert.equal(checked.status, 0, checked.stderr || checked.stdout);
-  assert.match(checked.stdout, /23 keys, 33 notes, MIDI 58\.\.90/);
+  const sourceGenerator = new URL("../../01 Source/generate-alto-sax-fingering-chart.mjs", import.meta.url);
+  if (existsSync(sourceGenerator)) {
+    const checked = spawnSync(process.execPath, ["scripts/extract-source-data.mjs", "--check"], {
+      cwd: new URL("../", import.meta.url),
+      encoding: "utf8",
+    });
+    assert.equal(checked.status, 0, checked.stderr || checked.stdout);
+    assert.match(checked.stdout, /23 keys, 33 notes, MIDI 58\.\.90/);
+  }
 });
 
 test("ships installable and offline-safe public assets", async () => {

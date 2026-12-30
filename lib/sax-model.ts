@@ -459,12 +459,13 @@ export function* renderSaxToneProgressive(
   const burstRms = toneRms * BURST_RATIO * controls.tongue;
 
   // --- control noise sources -----------------------------------------------------------------
-  const partialWander: SlowNoise[] = [];
-  for (let k = 0; k <= harmonicCount; k += 1) partialWander.push(new SlowNoise(rngControl, blockRate, 5.5));
+  const partialWander: Array<SlowNoise | null> = [null];
+  for (let k = 1; k <= harmonicCount; k += 1) partialWander.push(new SlowNoise(rngControl, blockRate, 5.5));
   const commonWander = new SlowNoise(rngControl, blockRate, 3);
   const jitterNoise = new SlowNoise(rngControl, blockRate, 40);
   const driftNoise = new SlowNoise(rngControl, blockRate, 0.6);
-  const vibratoWander = new SlowNoise(rngControl, blockRate, 0.8);
+  const vibratoDepthWander = new SlowNoise(rngControl, blockRate, 0.8);
+  const vibratoRateWander = new SlowNoise(rngControl, blockRate, 0.8);
   let vibratoPhase = rngControl.uniform() * TWO_PI;
 
   const envelopeAt = (t: number): number => {
@@ -508,8 +509,8 @@ export function* renderSaxToneProgressive(
     const jitter = jitterNoise.next();
     const drift = driftNoise.next();
     const vibratoRamp = smoothstep(controls.vibratoDelay, controls.vibratoDelay + 0.38, tEnd);
-    const vibratoDepth = controls.vibratoDepth * vibratoRamp * (1 + 0.1 * vibratoWander.next() * controls.life);
-    const vibratoHz = controls.vibratoRate * (1 + 0.035 * vibratoWander.next() * controls.life);
+    const vibratoDepth = controls.vibratoDepth * vibratoRamp * (1 + 0.1 * vibratoDepthWander.next() * controls.life);
+    const vibratoHz = controls.vibratoRate * (1 + 0.035 * vibratoRateWander.next() * controls.life);
     vibratoPhase += (TWO_PI * vibratoHz * count) / sampleRate;
     const centsNow = centsAt(tEnd, jitter, drift, vibratoDepth * Math.sin(vibratoPhase));
     const common = 1 + 0.008 * commonWander.next() * controls.life;
@@ -520,7 +521,7 @@ export function* renderSaxToneProgressive(
 
     for (let k = 1; k <= harmonicCount; k += 1) {
       const frequency = fInst * k;
-      const wander = 1 + wanderDepth[k] * partialWander[k].next();
+      const wander = 1 + wanderDepth[k] * partialWander[k]!.next();
       let target = 0;
       if (frequency < fadeHi) {
         const fade = 1 - smoothstep(fadeLo, fadeHi, frequency);

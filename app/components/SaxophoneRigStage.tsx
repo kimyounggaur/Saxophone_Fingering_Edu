@@ -64,6 +64,7 @@ export function SaxophoneRigStage({
   reducedMotion = false,
   answerVisibility = "full",
   replayToken = 0,
+  animationSpeed = "normal",
   className,
 }: SaxophoneStageProps) {
   const rawId = useId()
@@ -106,7 +107,8 @@ export function SaxophoneRigStage({
       }
     }
 
-    const duration = replayRequested ? REPLAY_DURATION_MS : FRAME_DURATION_MS
+    const speedScale = animationSpeed === "slow" ? 2 : 1
+    const duration = (replayRequested ? REPLAY_DURATION_MS : FRAME_DURATION_MS) * speedScale
     const start = performance.now()
     const animate = (now: number) => {
       if (token !== tweenTokenRef.current) return
@@ -138,7 +140,7 @@ export function SaxophoneRigStage({
       if (animationFrameRef.current !== null) cancelAnimationFrame(animationFrameRef.current)
       animationFrameRef.current = null
     }
-  }, [previousFrame, reducedMotion, replayToken, targetFrame])
+  }, [animationSpeed, previousFrame, reducedMotion, replayToken, targetFrame])
 
   if (answerVisibility === "recall-hidden") {
     return (

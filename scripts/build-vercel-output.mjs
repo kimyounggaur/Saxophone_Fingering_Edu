@@ -58,10 +58,12 @@ await writeFile(
   `const fs = require("node:fs/promises");
 const path = require("node:path");
 const { Readable } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
 const { pathToFileURL } = require("node:url");
 
 const staticRoot = path.join(__dirname, "static");
 const serverEntry = path.join(__dirname, "server", "index.js");
+const HOST_PATTERN = /^(?:[a-zA-Z0-9.-]+|\\[[a-fA-F0-9:]+\\])(?::\\d{1,5})?$/;
 let workerPromise;
 
 const mimeTypes = new Map([
@@ -76,7 +78,14 @@ const mimeTypes = new Map([
 ]);
 
 function loadWorker() {
-  workerPromise ??= import(pathToFileURL(serverEntry).href).then((module) => module.default);
+  if (!workerPromise) {
+    workerPromise = import(pathToFileURL(serverEntry).href)
+      .then((module) => module.default)
+      .catch((error) => {
+        workerPromise = undefined;
+        throw error;
+      });
+  }
   return workerPromise;
 }
 
@@ -115,8 +124,15 @@ async function fetchAsset(request) {
 }
 
 function incomingRequestToFetchRequest(req) {
-  const host = req.headers["x-forwarded-host"] ?? req.headers.host ?? "localhost";
-  const protocol = String(req.headers["x-forwarded-proto"] ?? "https").split(",")[0].trim();
+  const rawHost = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "")
+    .split(",")[0]
+    .trim();
+  const host = HOST_PATTERN.test(rawHost) ? rawHost : "localhost";
+  const rawProto = String(req.headers["x-forwarded-proto"] ?? "https")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const protocol = rawProto === "http" || rawProto === "https" ? rawProto : "https";
   const url = new URL(req.url || "/", \`\${protocol}://\${host}\`);
   const headers = new Headers();
 
@@ -158,7 +174,7 @@ async function sendFetchResponse(res, response) {
     return;
   }
 
-  Readable.fromWeb(response.body).pipe(res);
+  await pipeline(Readable.fromWeb(response.body), res);
 }
 
 module.exports = async function handler(req, res) {
@@ -173,8 +189,12 @@ module.exports = async function handler(req, res) {
     await sendFetchResponse(res, response);
   } catch (error) {
     console.error(error);
-    res.statusCode = 500;
-    res.end("Internal Server Error");
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.end("Internal Server Error");
+    } else {
+      res.destroy();
+    }
   }
 };
 `,

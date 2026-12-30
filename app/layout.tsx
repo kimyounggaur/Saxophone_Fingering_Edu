@@ -25,12 +25,36 @@ const baseMetadata: Metadata = {
   },
 };
 
+const HOST_PATTERN = /^(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::\d{1,5})?$/;
+
+const THEME_INIT_SCRIPT = `try{var s=JSON.parse(localStorage.getItem("saxhands.settings.v1")||"null");if(s&&(s.theme==="light"||s.theme==="dark"||s.theme==="system")){document.documentElement.dataset.theme=s.theme;}}catch(e){}`;
+
+function resolveMetadataOrigin(requestHeaders: Headers): string {
+  const configured = process.env.NEXT_PUBLIC_SITE_URL;
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.origin;
+    } catch {
+      // Ignore malformed env var and fall back to validated request headers.
+    }
+  }
+  const rawHost = (requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host") ?? "")
+    .split(",")[0]
+    ?.trim();
+  const host = rawHost && HOST_PATTERN.test(rawHost) ? rawHost : "localhost:3000";
+  const rawProto = requestHeaders.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const protocol = rawProto === "http" || rawProto === "https"
+    ? rawProto
+    : host.startsWith("localhost") || host.startsWith("127.0.0.1") || host.startsWith("[::1]")
+      ? "http"
+      : "https";
+  return `${protocol}://${host}`;
+}
+
 export async function generateMetadata(): Promise<Metadata> {
   const requestHeaders = await headers();
-  const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host") ?? "localhost:3000";
-  const forwardedProtocol = requestHeaders.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  const protocol = forwardedProtocol ?? (host.startsWith("localhost") || host.startsWith("127.0.0.1") ? "http" : "https");
-  const socialImage = `${protocol}://${host}/og.png`;
+  const socialImage = `${resolveMetadataOrigin(requestHeaders)}/og.png`;
 
   return {
     ...baseMetadata,
@@ -67,7 +91,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="ko" suppressHydrationWarning>
+    <html lang="ko" data-theme="system" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body>{children}</body>
     </html>
   );

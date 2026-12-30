@@ -1,6 +1,6 @@
-import { SOURCE_DATA } from "./generated/source-data";
+import { SOURCE_DATA } from "./generated/source-data.ts";
 
-export { SOURCE_DATA } from "./generated/source-data";
+export { SOURCE_DATA } from "./generated/source-data.ts";
 
 export type InstrumentId = keyof typeof SOURCE_DATA.chartConfigs;
 export type KeyId = (typeof SOURCE_DATA.keys)[number]["id"];
