@@ -48,9 +48,27 @@ export interface SaxSynthPlayOptions {
   /**
    * Context time (seconds) at which a model note starts.  The default is a few milliseconds after
    * `currentTime`; an `OfflineAudioContext` that has not started rendering needs an explicit time
-   * because its clock is still at zero.  Ignored by classic notes.
+   * because its clock is still at zero.  Classic notes follow it as well.
    */
   readonly startAt?: number;
+  /**
+   * Context time (seconds) at which the note starts to fade out; it is silent 0.05 s later.  Without it
+   * the note sounds for its rendered length.  A time before the start of the note is ignored.
+   */
+  readonly endAt?: number;
+  /** Multiplies the level of this note (0..1, default 1). */
+  readonly level?: number;
+  /**
+   * Marks a note that is booked ahead of time (song playback).  It does not count towards the two-voice
+   * limit, which is applied when `play` is called and would cut the note that is still sounding.
+   * `stopAll` stops booked notes too, also the ones that have not started yet.
+   */
+  readonly scheduled?: boolean;
+  /**
+   * Pins the rendering that is played or prepared.  The alternation between variants is left alone and no
+   * other variant is rendered in the background, so a prepared note is always the note that is played.
+   */
+  readonly variant?: number;
 }
 
 export interface SaxSynthEngineOptions {
@@ -88,6 +106,8 @@ interface ModelRenderJob {
 interface ActiveSaxVoice {
   readonly output: GainNode;
   readonly sources: readonly AudioScheduledSourceNode[];
+  /** Context time at which the voice starts to sound. */
+  readonly startsAt: number;
   release: (releaseSeconds?: number) => void;
 }
 
@@ -99,6 +119,14 @@ const DEFAULT_MAX_NOTE_SECONDS = 3.2;
 /** The renderer's own limit (`renderSaxToneProgressive` clamps to 8 s). */
 const ABSOLUTE_MAX_NOTE_SECONDS = 8;
 const MAX_ACTIVE_VOICES = 2;
+/** Fade at the `endAt` of a note. */
+const NOTE_END_FADE_SECONDS = 0.05;
+/** Count-in click: pitch of the first beat and of the others, length and levels before the master volume. */
+const CLICK_FREQUENCY = { strong: 1_800, normal: 1_300 } as const;
+const CLICK_LEVEL = { strong: 0.5, normal: 0.36 } as const;
+const CLICK_SECONDS = 0.08;
+/** Longest output delay the callers have to make up for. */
+const MAX_OUTPUT_DELAY = 0.25;
 /** Rendered notes kept per engine (a 1.4 s mono note is about 250 KB). */
 const MAX_CACHED_TONES = 48;
 /** Alternate renderings per note so that repeated taps do not sound sample-identical. */
@@ -337,6 +365,8 @@ export class SaxSynthEngine {
   private readonly saturationCurve: Float32Array<ArrayBuffer>;
   private readonly noiseBuffer: AudioBuffer;
   private readonly voices: ActiveSaxVoice[] = [];
+  /** Notes and count-in clicks that were booked ahead of time; they are outside the voice limit. */
+  private readonly scheduledVoices = new Set<ActiveSaxVoice>();
   private readonly toneCache = new Map<string, AudioBuffer>();
   private readonly playCounts = new Map<string, number>();
   private readonly jobs = new Map<string, ModelRenderJob>();
@@ -398,6 +428,18 @@ export class SaxSynthEngine {
     return this.voices.length;
   }
 
+  /** Booked notes and clicks that have not finished yet. */
+  get scheduledVoiceCount(): number {
+    return this.scheduledVoices.size;
+  }
+
+  /** Seconds between the context clock and the sound at the ear, as far as the browser tells (0..0.25). */
+  get outputDelay(): number {
+    const { outputLatency, baseLatency } = this.context as Partial<Pick<AudioContext, "outputLatency" | "baseLatency">>;
+    const known = [outputLatency, baseLatency].find((value) => typeof value === "number" && Number.isFinite(value) && value > 0);
+    return clamp(known ?? 0, 0, MAX_OUTPUT_DELAY);
+  }
+
   get mode(): SaxSynthMode {
     return this.engineMode;
   }
@@ -422,7 +464,7 @@ export class SaxSynthEngine {
     if (this.disposed) return;
     const targetGain = volumeToGain(volume);
     const now = this.context.currentTime;
-    if (this.voices.length === 0 || this.context.state !== "running") {
+    if (this.voices.length + this.scheduledVoices.size === 0 || this.context.state !== "running") {
       this.masterGain.gain.cancelScheduledValues(now);
       this.masterGain.gain.setValueAtTime(targetGain, now);
       return;
@@ -444,7 +486,7 @@ export class SaxSynthEngine {
     if (this.disposed || this.context.state === "closed") return;
 
     const request = this.describeModelNote(options);
-    const variant = this.peekVariant(request);
+    const variant = this.pinnedVariant(options) ?? this.peekVariant(request);
     const key = this.toneKey(request, variant);
     if (this.toneCache.has(key)) return;
     // Several callers may ask for the same note (the tap, the animation, the prefetch): share the work.
@@ -489,13 +531,109 @@ export class SaxSynthEngine {
   play(options: SaxSynthPlayOptions): SaxSynthMode | null {
     if (this.disposed || this.context.state === "closed") return null;
 
-    while (this.voices.length >= MAX_ACTIVE_VOICES) {
-      this.voices.shift()?.release(0.055);
+    if (!options.scheduled) {
+      while (this.voices.length >= MAX_ACTIVE_VOICES) {
+        this.voices.shift()?.release(0.055);
+      }
     }
 
     if ((options.mode ?? this.engineMode) === "model" && this.playModel(options)) return "model";
     this.playClassic(options);
     return "classic";
+  }
+
+  /**
+   * One tick of a count-in at a context time.  It goes straight to the master volume, past the room and the
+   * compressor, so that it stays dry and does not push the melody down.
+   */
+  click(at: number, strong = false): void {
+    if (this.disposed || this.context.state === "closed" || !Number.isFinite(at)) return;
+    const startsAt = Math.max(this.context.currentTime, at);
+    const oscillator = this.context.createOscillator();
+    const output = this.context.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.value = strong ? CLICK_FREQUENCY.strong : CLICK_FREQUENCY.normal;
+    output.gain.setValueAtTime(MIN_GAIN, startsAt);
+    output.gain.exponentialRampToValueAtTime(strong ? CLICK_LEVEL.strong : CLICK_LEVEL.normal, startsAt + 0.003);
+    output.gain.exponentialRampToValueAtTime(MIN_GAIN, startsAt + CLICK_SECONDS);
+    oscillator.connect(output).connect(this.masterGain);
+    this.addVoice(output, [oscillator], startsAt, true, () => output.disconnect());
+    oscillator.start(startsAt);
+    safeStop(oscillator, startsAt + CLICK_SECONDS);
+  }
+
+  /** Keeps track of a voice until its first source ends, and knows how to end it early. */
+  private addVoice(
+    output: GainNode,
+    sources: readonly AudioScheduledSourceNode[],
+    startsAt: number,
+    scheduled: boolean,
+    onEnded: () => void,
+  ): void {
+    const forget = () => {
+      this.scheduledVoices.delete(voice);
+      const index = this.voices.indexOf(voice);
+      if (index >= 0) this.voices.splice(index, 1);
+    };
+    let released = false;
+    const voice: ActiveSaxVoice = {
+      output,
+      sources,
+      startsAt,
+      release: (releaseSeconds = 0.09) => {
+        if (released) return;
+        released = true;
+        const releaseNow = this.context.currentTime;
+        output.gain.cancelScheduledValues(releaseNow);
+        if (scheduled && startsAt > releaseNow) {
+          // Booked but not heard yet: it must not sound at all, not even during a fade.
+          output.gain.setValueAtTime(0, releaseNow);
+          for (const source of sources) safeStop(source, releaseNow);
+        } else {
+          const safeRelease = clamp(releaseSeconds, 0.035, 0.2);
+          output.gain.setValueAtTime(Math.max(MIN_GAIN, output.gain.value), releaseNow);
+          output.gain.exponentialRampToValueAtTime(MIN_GAIN, releaseNow + safeRelease);
+          for (const source of sources) safeStop(source, releaseNow + safeRelease + 0.025);
+        }
+        forget();
+      },
+    };
+    if (scheduled) this.scheduledVoices.add(voice);
+    else this.voices.push(voice);
+    sources[0].onended = () => {
+      forget();
+      onEnded();
+    };
+  }
+
+  /** Start of a note on the context clock: `startAt`, never in the past, or a few milliseconds from now. */
+  private startTime(options: SaxSynthPlayOptions): number {
+    return Number.isFinite(options.startAt)
+      ? Math.max(this.context.currentTime, options.startAt as number)
+      : this.context.currentTime + 0.006;
+  }
+
+  /** The requested end of a note, or null when it has none (or one that lies before its start). */
+  private endTime(options: SaxSynthPlayOptions, startsAt: number): number | null {
+    return Number.isFinite(options.endAt) && (options.endAt as number) > startsAt ? (options.endAt as number) : null;
+  }
+
+  private noteLevel(options: SaxSynthPlayOptions): number {
+    return Number.isFinite(options.level) ? clamp(options.level as number, 0, 1) : 1;
+  }
+
+  private pinnedVariant(options: SaxSynthPlayOptions): number | null {
+    if (!Number.isFinite(options.variant)) return null;
+    return clamp(Math.floor(options.variant as number), 0, MODEL_VARIANTS - 1);
+  }
+
+  /** Lets a gain fade out at `endAt`.  Returns the time at which the note is silent. */
+  private scheduleEnd(output: GainNode, gain: number, startsAt: number, endAt: number): number {
+    const level = Math.max(MIN_GAIN, gain);
+    output.gain.setValueAtTime(level, startsAt);
+    output.gain.setValueAtTime(level, endAt);
+    output.gain.exponentialRampToValueAtTime(MIN_GAIN, endAt + NOTE_END_FADE_SECONDS);
+    return endAt + NOTE_END_FADE_SECONDS;
   }
 
   private describeModelNote(options: SaxSynthPlayOptions): ModelNoteRequest {
@@ -598,50 +736,29 @@ export class SaxSynthEngine {
   private playModel(options: SaxSynthPlayOptions): boolean {
     const request = this.describeModelNote(options);
     const countKey = this.noteKey(request);
-    const variant = this.peekVariant(request);
+    const pinned = this.pinnedVariant(options);
+    const variant = pinned ?? this.peekVariant(request);
     const buffer = this.getToneBuffer(request, variant);
     if (!buffer) return false;
-    this.playCounts.set(countKey, (this.playCounts.get(countKey) ?? 0) + 1);
+    if (pinned === null) this.playCounts.set(countKey, (this.playCounts.get(countKey) ?? 0) + 1);
 
     const voiceSerial = (this.voiceSerial += 1);
-    const now = Number.isFinite(options.startAt)
-      ? Math.max(this.context.currentTime, options.startAt as number)
-      : this.context.currentTime + 0.006;
+    const now = this.startTime(options);
+    const endAt = this.endTime(options, now);
     const source = this.context.createBufferSource();
     const voiceGain = this.context.createGain();
     source.buffer = buffer;
     // +-0.08 % playback rate (about +-1.4 cents) and +-0.25 dB so that repeated taps are never identical.
     source.playbackRate.value = 1 + (((voiceSerial * 3 + request.midi) % 5) - 2) * 0.0004;
-    voiceGain.gain.value = MODEL_OUTPUT_GAIN * (1 + (((voiceSerial * 7) % 5) - 2) * 0.014);
+    voiceGain.gain.value = MODEL_OUTPUT_GAIN * (1 + (((voiceSerial * 7) % 5) - 2) * 0.014) * this.noteLevel(options);
     source.connect(voiceGain).connect(this.input);
 
-    let released = false;
-    const voice: ActiveSaxVoice = {
-      output: voiceGain,
-      sources: [source],
-      release: (releaseSeconds = 0.09) => {
-        if (released) return;
-        released = true;
-        const releaseNow = this.context.currentTime;
-        const safeRelease = clamp(releaseSeconds, 0.035, 0.2);
-        voiceGain.gain.cancelScheduledValues(releaseNow);
-        voiceGain.gain.setValueAtTime(Math.max(MIN_GAIN, voiceGain.gain.value), releaseNow);
-        voiceGain.gain.exponentialRampToValueAtTime(MIN_GAIN, releaseNow + safeRelease);
-        safeStop(source, releaseNow + safeRelease + 0.025);
-        const index = this.voices.indexOf(voice);
-        if (index >= 0) this.voices.splice(index, 1);
-      },
-    };
-    this.voices.push(voice);
-
-    source.onended = () => {
-      const index = this.voices.indexOf(voice);
-      if (index >= 0) this.voices.splice(index, 1);
-      voiceGain.disconnect();
-    };
+    const silentAt = endAt === null ? null : this.scheduleEnd(voiceGain, voiceGain.gain.value, now, endAt);
+    this.addVoice(voiceGain, [source], now, options.scheduled === true, () => voiceGain.disconnect());
     source.start(now);
+    if (silentAt !== null) safeStop(source, silentAt + 0.01);
     // Get the alternate rendering of this note ready while it sounds, so a repeated tap never waits.
-    if (this.prefetchVariants) void this.prepare(options);
+    if (this.prefetchVariants && pinned === null) void this.prepare(options);
     return true;
   }
 
@@ -652,7 +769,9 @@ export class SaxSynthEngine {
     const intensity = clamp(options.intensity ?? 0.72, 0.35, 1);
     const envelope = getSaxEnvelope(midi, options.duration);
     const frequency = midiToFrequency(midi);
-    const now = this.context.currentTime + 0.006;
+    const now = this.startTime(options);
+    const endAt = this.endTime(options, now);
+    const level = this.noteLevel(options);
     const finishAt = now + envelope.total;
     const sources: AudioScheduledSourceNode[] = [];
 
@@ -755,44 +874,37 @@ export class SaxSynthEngine {
     voiceEnvelope.gain.setTargetAtTime(sustainLevel, now + envelope.attack, Math.max(0.035, envelope.decay - envelope.attack));
     voiceEnvelope.gain.setValueAtTime(sustainLevel, now + envelope.sustainUntil);
     voiceEnvelope.gain.exponentialRampToValueAtTime(MIN_GAIN, finishAt);
-    voiceBus.connect(voiceEnvelope).connect(this.input);
-
-    let released = false;
-    const voice: ActiveSaxVoice = {
-      output: voiceEnvelope,
-      sources,
-      release: (releaseSeconds = 0.09) => {
-        if (released) return;
-        released = true;
-        const releaseNow = this.context.currentTime;
-        const safeRelease = clamp(releaseSeconds, 0.035, 0.2);
-        voiceEnvelope.gain.cancelScheduledValues(releaseNow);
-        voiceEnvelope.gain.setValueAtTime(Math.max(MIN_GAIN, voiceEnvelope.gain.value), releaseNow);
-        voiceEnvelope.gain.exponentialRampToValueAtTime(MIN_GAIN, releaseNow + safeRelease);
-        for (const source of sources) safeStop(source, releaseNow + safeRelease + 0.025);
-        const index = this.voices.indexOf(voice);
-        if (index >= 0) this.voices.splice(index, 1);
-      },
-    };
-    this.voices.push(voice);
-
-    carrier.onended = () => {
-      const index = this.voices.indexOf(voice);
-      if (index >= 0) this.voices.splice(index, 1);
+    voiceBus.connect(voiceEnvelope);
+    let stopAt = finishAt + 0.035;
+    let gate: GainNode | null = null;
+    if (endAt !== null || level !== 1) {
+      // The envelope is busy with the shape of the note: a gate behind it sets the level and the end.
+      gate = this.context.createGain();
+      gate.gain.value = level;
+      if (endAt !== null) stopAt = Math.min(stopAt, this.scheduleEnd(gate, level, now, endAt) + 0.01);
+      voiceEnvelope.connect(gate).connect(this.input);
+    } else {
+      voiceEnvelope.connect(this.input);
+    }
+    this.addVoice(voiceEnvelope, sources, now, options.scheduled === true, () => {
       voiceEnvelope.disconnect();
-    };
+      gate?.disconnect();
+    });
 
     carrier.start(now);
     breath.start(now, ((midi * 7 + voiceSerial * 13) % 23) * 0.071);
     keyClick.start(now, ((midi * 5 + voiceSerial * 11) % 29) * 0.043);
     vibrato.start(now);
     drift.start(now);
-    for (const source of sources) safeStop(source, finishAt + 0.035);
+    for (const source of sources) safeStop(source, stopAt);
   }
 
+  /** Ends everything that sounds or is booked: notes, scheduled notes and count-in clicks. */
   stopAll(): void {
     for (const voice of [...this.voices]) voice.release(0.065);
     this.voices.length = 0;
+    for (const voice of [...this.scheduledVoices]) voice.release(0.065);
+    this.scheduledVoices.clear();
   }
 
   async dispose(): Promise<void> {

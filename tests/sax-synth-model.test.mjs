@@ -527,3 +527,121 @@ test("browsers without an audio session API, or one that refuses, are left alone
   const stubborn = { get type() { return "ambient"; }, set type(_value) {} };
   withNavigator({ audioSession: stubborn }, () => assert.equal(preferPlaybackAudioSession(), false));
 });
+
+// ---- notes that are booked ahead of time (song playback)
+
+const BOOKED = { ...NOTE, duration: 1.42, variant: 0, scheduled: true };
+
+async function modelEngine(options = {}) {
+  const context = new FakeAudioContext();
+  const engine = new SaxSynthEngine(context, { mode: "model", ...options });
+  await engine.ensureRunning();
+  return { context, engine };
+}
+
+test("endAt starts the fade at that time and stops the note shortly after", async () => {
+  const { context, engine } = await modelEngine({ prefetch: false });
+  engine.play({ ...NOTE, startAt: 3, endAt: 3.4 });
+  const [source] = context.bufferSources;
+  const { events } = context.gains.at(-1).gain;
+  assert.equal(source.starts[0][0], 3);
+  const fade = events.at(-1);
+  assert.deepEqual([events.at(-2).type, events.at(-2).time], ["set", 3.4], "full level until endAt");
+  assert.equal(fade.type, "exponential");
+  assert.ok(fade.value <= 0.001 && fade.time > 3.4 && fade.time <= 3.46);
+  assert.ok(source.stops[0] >= fade.time && source.stops[0] <= 3.5);
+
+  engine.play({ ...NOTE, startAt: 5, endAt: 4.9 });
+  assert.equal(context.bufferSources[1].stops.length, 0, "an end before the start is ignored");
+  await engine.dispose();
+});
+
+test("level multiplies the loudness of one note", async () => {
+  const plain = await modelEngine({ prefetch: false });
+  const guided = await modelEngine({ prefetch: false });
+  plain.engine.play(NOTE);
+  guided.engine.play({ ...NOTE, level: 0.45 });
+  const ratio = guided.context.gains.at(-1).gain.value / plain.context.gains.at(-1).gain.value;
+  assert.ok(Math.abs(ratio - 0.45) < 1e-9, `ratio ${ratio}`);
+
+  guided.engine.play({ ...NOTE, mode: "classic", level: 0.45 });
+  assert.equal(guided.context.gains.at(-1).gain.value, 0.45, "the 2.0 graph ends in a gate with the same level");
+  await plain.engine.dispose();
+  await guided.engine.dispose();
+});
+
+test("booked notes do not cut each other off, and stopAll silences all of them", async () => {
+  const { context, engine } = await modelEngine();
+  engine.play(NOTE);
+  for (const startAt of [1.9, 2.4, 2.9]) engine.play({ ...BOOKED, startAt, endAt: startAt + 0.4 });
+  assert.equal(engine.activeVoiceCount, 1, "booked notes are counted apart");
+  assert.equal(engine.scheduledVoiceCount, 3);
+  const booked = context.bufferSources.slice(1);
+  assert.ok(booked.every((source) => source.stops.length === 1), "only their own end is booked");
+  assert.equal(context.bufferSources[0].stops.length, 0, "the sounding note goes on");
+
+  engine.stopAll();
+  assert.equal(engine.activeVoiceCount + engine.scheduledVoiceCount, 0);
+  assert.ok(booked[0].stops.at(-1) < 2.2, "the sounding one fades out");
+  assert.deepEqual(booked.slice(1).map((source) => source.stops.at(-1)), [2, 2], "the others never start");
+  await settle(200);
+  await engine.dispose();
+});
+
+test("a booked note leaves the list when it ends", async () => {
+  const { context, engine } = await modelEngine();
+  engine.play({ ...BOOKED, startAt: 2.1, endAt: 2.5 });
+  context.bufferSources[0].onended();
+  assert.equal(engine.scheduledVoiceCount, 0);
+  await engine.dispose();
+});
+
+test("a pinned variant is rendered once, however often it is played", async () => {
+  const { context, engine } = await modelEngine();
+  await engine.prepare(BOOKED);
+  assert.equal(context.toneBuffers.length, 1);
+  for (let index = 0; index < 5; index += 1) engine.play({ ...BOOKED, startAt: 3 + index });
+  await settle(200);
+  assert.equal(context.toneBuffers.length, 1, "nothing is rendered on the spot or in the background");
+  assert.ok(context.bufferSources.every((source) => source.buffer === context.toneBuffers[0]));
+  await engine.dispose();
+});
+
+test("a 2.0 note follows startAt and endAt", async () => {
+  const { context, engine } = await modelEngine({ mode: "classic" });
+  engine.play({ ...NOTE, scheduled: true, startAt: 4, endAt: 4.3 });
+  assert.ok(context.oscillators.every((source) => source.starts[0][0] === 4));
+  assert.ok(context.oscillators.every((source) => source.stops[0] >= 4.35 && source.stops[0] < 4.4));
+  engine.play(NOTE);
+  assert.ok(Math.abs(context.oscillators.at(-1).starts[0][0] - 2.006) < 1e-9, "without startAt nothing changed");
+  await engine.dispose();
+});
+
+test("click sounds at the given time, is short, dry and stopped by stopAll", async () => {
+  const { context, engine } = await modelEngine();
+  engine.click(2.5, true);
+  engine.click(3.1, false);
+  const [strong, normal] = context.oscillators;
+  assert.equal(strong.starts[0][0], 2.5);
+  assert.ok(strong.stops[0] > 2.5 && strong.stops[0] <= 2.6);
+  assert.deepEqual([strong.frequency.value, normal.frequency.value], [1800, 1300]);
+  assert.equal(strong.connections[0].connections[0], context.gains[3], "straight to the master volume");
+  engine.stopAll();
+  assert.deepEqual([strong.stops.at(-1), normal.stops.at(-1)], [2, 2]);
+  await engine.dispose();
+});
+
+test("outputDelay reports what the browser knows, within limits", async () => {
+  const { context, engine } = await modelEngine();
+  assert.equal(engine.outputDelay, 0);
+  context.baseLatency = 0.01;
+  assert.equal(engine.outputDelay, 0.01);
+  context.outputLatency = 0.04;
+  assert.equal(engine.outputDelay, 0.04);
+  context.outputLatency = 3;
+  assert.equal(engine.outputDelay, 0.25);
+  context.outputLatency = Number.NaN;
+  context.baseLatency = undefined;
+  assert.equal(engine.outputDelay, 0);
+  await engine.dispose();
+});
