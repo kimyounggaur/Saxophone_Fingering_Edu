@@ -19,7 +19,8 @@
 | A | 33개 primary 운지와 authority source | generator `50ffcc418d9a9923a027187df36495e9c6931607e5f3ed57e3d5ea3c9d3ecbd4` | 대기 |
 | B | 손 리그·접촉·시각 자연스러움 7장면×light/dark | `lib/sax-rig.ts` `7d2e59dfad6bd5f7424690b2cfcb17add851cce70cffd1c21e9a8fddbc71651c` | 대기 |
 | C | 6개 레슨 순서·문구·diff | `lib/learning.ts` `587b8b54502912c2003325f65b94de15e62bb6aff9eebd481a0d2650a1a792e4` | 대기 |
-| D | 위촉 일러스트 무대: 손 포즈 33음 시각 자연스러움 light/dark·연주자/거울, seed 불일치 7음 결정, 추정 키 2개, 이용 허락 범위 | `lib/generated/illustration-data.ts` `b55139a9adf7468a1e3d3eab15a5e81cbb55cfb5f397e48e18bdac0ffe0c78e8` · `lib/illustration.ts` `0e4e94c8d5120fb602dd3ca3efc1c1e0c0c7e2ab33d1a0dd43660161ae2d4aa4` · `app/components/SaxophoneStage.tsx` `36caf82b6e3931c1b570f54f160dbb51c80d399a9e6fd1ac8332b56d392d7cdc` | 대기 |
+| D | 위촉 일러스트 무대: 손 포즈 33음 시각 자연스러움 light/dark·연주자/거울, seed 불일치 7음 결정, 추정 키 2개, 이용 허락 범위 | `lib/generated/illustration-data.ts` `b55139a9adf7468a1e3d3eab15a5e81cbb55cfb5f397e48e18bdac0ffe0c78e8` · `lib/illustration.ts` `0e4e94c8d5120fb602dd3ca3efc1c1e0c0c7e2ab33d1a0dd43660161ae2d4aa4` · `app/components/SaxophoneStage.tsx` `5f1f25e371eb48bb881dbc8016da7407fb3e7717a4767786fc94ff8e30351f2b` | 대기 |
+| E | 곡 탭의 다섯 가락(특히 나비야 셋째·넷째·마지막 줄), 조(기보 라장조·사장조), 빠르기, 다음 운지 안내 문구 | `lib/songs.ts` `06937651208a0031f34334636d3a7b98116abf05efa98033ce3730d91a19646e` · `lib/song-score.ts` `ffade0d1eab1c794673412a85be202bef07a39aa7902860f6b391a948723b0d6` | 대기 |
 
 Gate D 메모: 일러스트 무대는 seed 운지를 기준으로 키를 강조하며, 작가의 마커와 seed가 다른 7개 음은 [data-review.md](data-review.md)에 기록하고 화면에서 경고합니다. `lib/sax-rig.ts`는 변경하지 않았고 일러스트가 다루지 못하는 음·키 조합의 대체 무대로만 남으므로 Gate B의 적용 범위는 담당자가 다시 정해야 합니다.
 
