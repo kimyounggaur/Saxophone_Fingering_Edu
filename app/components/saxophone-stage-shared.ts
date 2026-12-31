@@ -20,6 +20,10 @@ export interface SaxophoneStageProps {
   replayToken?: string | number
   /** Scales hand-transition time ("slow" doubles it). Defaults to "normal". */
   animationSpeed?: "normal" | "slow"
+  /** Pressed keys of the note that follows: the keys that will move get an outline (illustrated stage only). */
+  nextPressed?: readonly string[] | null
+  /** Crossfade time of the hands in milliseconds; song playback shortens it for short notes. */
+  fadeMs?: number
   className?: string
 }
 

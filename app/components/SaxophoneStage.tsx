@@ -48,6 +48,9 @@ const SHEET_EXTENT = 1200
 /** The drawing cuts the right arm off at x = 0; fade it in over the first 18 pt. */
 const WRIST_FADE = { from: 0, to: 18 } as const
 
+/** The outline of a key that moves next stays clear of the ring of a pressed key. */
+const NEXT_RING_GAP = 2
+
 function classes(...items: Array<string | false | null | undefined>): string {
   return items.filter(Boolean).join(" ")
 }
@@ -159,6 +162,8 @@ function IllustratedSaxophoneStage({
   answerVisibility = "full",
   replayToken = 0,
   animationSpeed = "normal",
+  nextPressed = null,
+  fadeMs: requestedFadeMs,
   className,
   midi,
 }: SaxophoneStageProps & { midi: number }) {
@@ -177,7 +182,7 @@ function IllustratedSaxophoneStage({
 
   const mirrored = view !== ILLUSTRATION_NATIVE_VIEW
   const animate = !reducedMotion
-  const fadeMs = FADE_MS[animationSpeed]
+  const fadeMs = requestedFadeMs ?? FADE_MS[animationSpeed]
 
   // ---- hand pose transition, derived from props during render (no effect needed)
   const [transition, setTransition] = useState<PoseTransition>({ shown: midi, prior: null, outgoing: null, key: 0 })
@@ -218,6 +223,11 @@ function IllustratedSaxophoneStage({
   const pressedSet = new Set(pressed)
   const added = showChange ? pressed.filter((keyId) => !previousSet.has(keyId)) : []
   const released = showChange ? previous.filter((keyId) => !pressedSet.has(keyId) && getIllustrationKey(keyId)) : []
+  // keys that move for the note that follows; never while a question hides the answer
+  const upcoming = nextPressed && answerVisibility === "full" ? nextPressed : null
+  const nextPress = upcoming ? upcoming.filter((keyId) => !pressedSet.has(keyId) && getIllustrationKey(keyId)) : []
+  const nextRelease = upcoming ? pressed.filter((keyId) => !upcoming.includes(keyId) && getIllustrationKey(keyId)) : []
+  const nextDescription = `${nextPress.length ? ` 다음에 누를 키: ${nextPress.map(spokenLabel).join(", ")}.` : ""}${nextRelease.length ? ` 다음에 뗄 키: ${nextRelease.map(spokenLabel).join(", ")}.` : ""}`
   const showWarning = Boolean(mismatch) && answerVisibility !== "recognition-blind"
 
   const viewName = view === "player" ? "연주자 시점" : "거울 시점"
@@ -231,7 +241,7 @@ function IllustratedSaxophoneStage({
     : `${noteName} 색소폰 운지, ${viewName}`
   const description = answerVisibility === "recognition-blind"
     ? `${pressedDescription}. 사용하는 손가락: ${activeFingerDescription || "없음"}.`
-    : `${pressedDescription}. 사용하는 손가락: ${activeFingerDescription || "없음"}.${changedDescription ? ` 이전 운지에서 바뀐 손가락: ${changedDescription}.` : ""}${showWarning ? ` ${REVIEW_WARNING}` : ""}`
+    : `${pressedDescription}. 사용하는 손가락: ${activeFingerDescription || "없음"}.${changedDescription ? ` 이전 운지에서 바뀐 손가락: ${changedDescription}.` : ""}${nextDescription}${showWarning ? ` ${REVIEW_WARNING}` : ""}`
 
   const poseKey = `${transition.shown}-${transition.key}`
   const currentPhase: PosePhase = showChange && animate ? "in" : "static"
@@ -330,6 +340,11 @@ function IllustratedSaxophoneStage({
                     {added.includes(keyId) && <circle key={`pulse-${transition.key}`} className="sx-pulse" cx={key.x} cy={key.y} r={key.r} />}
                   </g>
                 )
+              })}
+              {[...nextPress, ...nextRelease].map((keyId) => {
+                const key = getIllustrationKey(keyId)
+                if (!key) return null
+                return <circle key={`next-${keyId}`} className={classes("sx-next", nextPress.includes(keyId) ? "sx-next--press" : "sx-next--release")} cx={key.x} cy={key.y} r={key.r + NEXT_RING_GAP} />
               })}
             </g>
           </g>

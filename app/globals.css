@@ -891,6 +891,23 @@ button:disabled {
   animation: sx-release 800ms ease-out both;
 }
 
+/* The keys that move for the next note of a song: solid = press, dashed = lift.  The line style carries the
+   meaning, the colour only helps. */
+.sx-next {
+  fill: none;
+  stroke-width: 3px;
+  vector-effect: non-scaling-stroke;
+}
+
+.sx-next--press {
+  stroke: var(--steel);
+}
+
+.sx-next--release {
+  stroke: var(--critical);
+  stroke-dasharray: 5 4;
+}
+
 .sx-pose--in {
   animation: sx-pose-in var(--sx-fade, 430ms) ease-out both;
 }
@@ -1525,7 +1542,7 @@ button:disabled {
   bottom: 0;
   left: 0;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.2rem;
   padding: 0.45rem max(0.55rem, env(safe-area-inset-right)) max(0.45rem, env(safe-area-inset-bottom)) max(0.55rem, env(safe-area-inset-left));
   border-top: 1px solid var(--line);
@@ -1557,6 +1574,291 @@ button:disabled {
   border-color: var(--line-strong);
   background: var(--brass-wash);
   color: var(--brass-strong);
+}
+
+/* ───────────── Song tab ───────────── */
+/* The lower stage has no room for this chip: it covered the finger labels, and its text is above the drawing too. */
+[data-mode="song"] .stage-caption {
+  display: none;
+}
+
+.song-hint {
+  position: relative;
+  min-height: 3.4rem;
+}
+
+.song-hint p {
+  flex: 1;
+  min-width: 0;
+}
+
+.song-hint strong {
+  display: block;
+  padding-right: 5rem;
+  color: var(--ink);
+  font-size: 0.95rem;
+  line-height: 1.4;
+}
+
+.song-hint p span {
+  display: block;
+  word-break: keep-all;
+}
+
+.song-hint .source-badge {
+  position: absolute;
+  top: 0;
+  right: 0.95rem;
+}
+
+.song-beat {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  width: 6.5rem;
+  height: 6.5rem;
+  place-items: center;
+  border: 2px solid var(--brass-strong);
+  border-radius: 50%;
+  background: var(--paper-glass);
+  color: var(--brass-strong);
+  font-family: var(--font-display);
+  font-size: 3.6rem;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.song-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+  min-height: 54px;
+  padding: 0.25rem;
+}
+
+.song-line-button {
+  flex: none;
+  width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--paper-raised);
+  color: var(--ink);
+  font-size: 1.4rem;
+  line-height: 1;
+}
+
+.song-line-button:disabled {
+  opacity: 0.35;
+}
+
+.song-cells {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  list-style: none;
+  scrollbar-width: none;
+}
+
+.song-cells::-webkit-scrollbar {
+  display: none;
+}
+
+.song-cell {
+  position: relative;
+  display: grid;
+  flex: var(--beats) 0 0;
+  min-width: 20px;
+  place-items: center;
+  border-radius: 0.4rem;
+  background: var(--paper-sunken);
+  color: var(--ink);
+  font-size: 0.9rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+/* bar line: takes its own room so that the cells stay in proportion */
+.song-cell[data-bar] {
+  margin-left: 7px;
+}
+
+.song-cell[data-bar]::before {
+  position: absolute;
+  top: 10%;
+  bottom: 10%;
+  left: -6px;
+  width: 1.5px;
+  background: var(--line-strong);
+  content: "";
+}
+
+.song-cell[data-hard]::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  border-radius: 0.4rem 0 0 0.4rem;
+  background: #e07b1f;
+  content: "";
+}
+
+.song-cell[data-past] {
+  color: var(--ink-subtle);
+}
+
+.song-cell[aria-current="true"] {
+  background: var(--brass-strong);
+  color: var(--on-brass);
+}
+
+.song-cell__name {
+  position: relative;
+  letter-spacing: -0.04em;
+}
+
+.song-cell__name i {
+  position: absolute;
+  right: 0;
+  bottom: 72%;
+  left: 0;
+  font-size: 0.7rem;
+  font-style: normal;
+  line-height: 1;
+  text-align: center;
+}
+
+.song-strip--spots {
+  align-items: center;
+}
+
+.song-strip--spots p {
+  flex: 1;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+.song-spot {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: 46px;
+  place-items: center;
+  align-content: center;
+  padding: 0.15rem 0.2rem;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  background: var(--paper-raised);
+  color: var(--ink-muted);
+  line-height: 1.25;
+}
+
+.song-spot strong {
+  color: var(--ink);
+  font-size: 0.88rem;
+}
+
+.song-spot small {
+  font-size: 0.7rem;
+}
+
+.song-spot[aria-pressed="true"] {
+  border-color: var(--steel-strong);
+  background: var(--steel-wash);
+  color: var(--steel-strong);
+}
+
+.song-spot [data-now] {
+  padding: 0 0.25rem;
+  border-radius: 0.3rem;
+  background: var(--brass-strong);
+  color: var(--on-brass);
+}
+
+.song-bar {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.song-steps button {
+  min-width: 0;
+  padding: 0 0.1rem;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.song-controls {
+  grid-template-columns: none;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+}
+
+.transport-bar .song-main {
+  border-color: var(--brass-strong);
+  background: var(--brass-strong);
+  color: var(--on-brass);
+}
+
+.transport-bar .song-main:hover:not(:disabled) {
+  color: var(--on-brass);
+}
+
+.song-panel .lesson-list {
+  flex-wrap: wrap;
+  overflow-x: visible;
+}
+
+.song-facts p {
+  margin: 0 0 0.45rem;
+  color: var(--ink-muted);
+  font-size: 0.8rem;
+  word-break: keep-all;
+}
+
+.song-facts p strong {
+  color: var(--ink);
+}
+
+.song-facts p:last-child {
+  margin-bottom: 0;
+}
+
+@media (max-width: 379px) {
+  .song-cell {
+    font-size: 0.76rem;
+  }
+
+  .song-controls button {
+    font-size: 0.66rem;
+  }
+
+  .song-steps button {
+    font-size: 0.72rem;
+  }
+}
+
+/* The longest hint needs three lines here; the room is always kept so that the stage does not jump. */
+@media (max-width: 349px) {
+  .song-cell {
+    font-size: 0.66rem;
+  }
+
+  .song-hint {
+    min-height: 4.5rem;
+  }
 }
 
 .settings-backdrop {
@@ -1846,6 +2148,21 @@ button:disabled {
   }
 }
 
+/* The song tab has one more row under the stage; the stage gives up that height. */
+@media (max-width: 767px) and (min-height: 621px) {
+  [data-mode="song"] .sax-stage--illustrated {
+    height: min(40vh, 380px);
+    min-height: 280px;
+  }
+}
+
+@media (min-width: 768px) and (min-height: 621px) {
+  [data-mode="song"] .sax-stage--illustrated {
+    height: min(calc(100vh - 22rem), 34rem);
+    min-height: 320px;
+  }
+}
+
 @media (max-height: 620px) and (orientation: landscape) and (min-width: 700px) {
   .app-header {
     position: static;
@@ -1896,7 +2213,10 @@ button:disabled {
   .pitch-pad[aria-pressed="true"],
   .nav-button[aria-current="page"],
   .transport-bar button[aria-pressed="true"],
-  .octave-control button[aria-pressed="true"] {
+  .octave-control button[aria-pressed="true"],
+  .segmented button[aria-pressed="true"],
+  .song-spot[aria-pressed="true"],
+  .song-cell[aria-current="true"] {
     border: 3px solid Highlight;
   }
 

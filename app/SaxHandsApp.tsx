@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { SaxophoneStage, type AnswerVisibility, type SaxophoneStageView } from "./components/SaxophoneStage";
 import { StaffNote } from "./components/StaffNote";
+import { SongBar, SongHint, SongPanel, SongStrip } from "./components/SongPractice";
+import { useSongPractice } from "./use-song-practice";
 import {
   HIGH_FSHARP_WRITTEN_MIDI,
   SAX_INSTRUMENTS,
@@ -50,11 +52,11 @@ import {
 } from "@/lib/sax-synth";
 import { DEFAULT_TONE_VOLUME, SETTINGS_REVISION, upgradeSavedSettings } from "@/lib/settings-revision";
 
-type AppMode = "explore" | "learn" | "practice" | "chart";
+type AppMode = "explore" | "learn" | "practice" | "chart" | "song";
 type ThemeChoice = "system" | "light" | "dark";
 type PracticeKind = "recall" | "recognition";
 type ReferenceBasis = "concert" | "written";
-type SelectionSource = "keypad" | "previous" | "next" | "lesson" | "practice" | "autoplay" | "chart" | "restore";
+type SelectionSource = "keypad" | "previous" | "next" | "lesson" | "practice" | "autoplay" | "chart" | "restore" | "song";
 
 interface AppSettings {
   instrument: InstrumentId;
@@ -285,7 +287,6 @@ export function SaxHandsApp() {
   const supportedNotes = useMemo(() => getSupportedNotes(capabilityProfile), [capabilityProfile]);
   const currentNote = getNoteByWrittenMidi(selectedMidi) ?? SAX_NOTES[0];
   const currentPressed = pressedKeys(currentNote);
-  const writtenNames = writtenMidiToNames(currentNote.writtenMidi, settings.accidental);
   const soundingMidi = concertMidi(currentNote.writtenMidi, settings.instrument);
   const soundingNames = writtenMidiToNames(soundingMidi, settings.accidental);
   const instrument = SAX_INSTRUMENTS[settings.instrument];
@@ -435,10 +436,13 @@ export function SaxHandsApp() {
       synthRef.current = createSaxSynthEngine({
         mode: toneEngineRef.current,
         initialVolume: volumeRef.current,
+        // The longest note of the song tab (four beats at half speed) lasts 4.8 s.
+        maxNoteSeconds: 5,
       });
     }
     return synthRef.current;
   }, []);
+  const peekSynth = useCallback(() => synthRef.current, []);
 
   /** Pitch, instrument and length of the tone that belongs to a written (fingered) note. */
   const toneNote = useCallback(
@@ -531,6 +535,8 @@ export function SaxHandsApp() {
       source: SelectionSource,
       practiceKindOverride?: PracticeKind,
       profileOverride?: SaxCapabilityProfile,
+      /** `quiet` (song playback) only moves the hands: no announcement, vibration, tone or preparation. */
+      options?: { quiet?: boolean; spelling?: AccidentalPreference },
     ) => {
       const note = getNoteByWrittenMidi(midi);
       if (!note) return false;
@@ -547,7 +553,8 @@ export function SaxHandsApp() {
       setSelectedOctave(Math.floor(midi / 12) - 1);
       setReplaySpeedOverride(null);
       if (source !== "autoplay") setAutoplay(false);
-      const name = writtenMidiToNames(midi, settings.accidental).display;
+      if (options?.quiet) return true;
+      const name = writtenMidiToNames(midi, options?.spelling ?? settings.accidental).display;
       const isPractice = source === "practice";
       if (isPractice) {
         const effectiveKind = practiceKindOverride ?? practiceKind;
@@ -575,6 +582,32 @@ export function SaxHandsApp() {
     },
     [capabilityProfile, practiceAudioProtected, practiceKind, scheduleAutoTone, settings.accidental, settings.autoTone, settings.haptics, settings.volume, toneNote],
   );
+
+  const selectSongNote = useCallback(
+    (midi: number, options: { quiet: boolean; spelling: AccidentalPreference }) => {
+      selectNote(midi, "song", undefined, undefined, options);
+    },
+    [selectNote],
+  );
+  const song = useSongPractice({
+    active: mode === "song" && settingsReady,
+    selectNote: selectSongNote,
+    getOrCreateSynth,
+    peekSynth,
+    toneNote,
+    playTone,
+    stopVoices,
+    setToast,
+    autoTone: settings.autoTone,
+    volume: settings.volume,
+    toneEngine: settings.toneEngine,
+    reducedMotion: settings.reducedMotion,
+    animationSpeed: settings.animationSpeed,
+  });
+  const { stop: stopSong, onKeyDown: onSongKeyDown } = song;
+  // A song is spelled in its own key; everywhere else the setting decides.
+  const spelling = mode === "song" ? song.entry.setup.spelling : settings.accidental;
+  const writtenNames = writtenMidiToNames(currentNote.writtenMidi, spelling);
 
   /** Switches the tone that follows the fingering on or off (the sound button in the playback row and the setting). */
   const changeAutoTone = useCallback(
@@ -621,6 +654,7 @@ export function SaxHandsApp() {
     const onVisibility = () => {
       if (document.hidden) {
         setAutoplay(false);
+        stopSong();
         stopVoices();
       }
     };
@@ -630,7 +664,7 @@ export function SaxHandsApp() {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", stopVoices);
     };
-  }, [stopVoices]);
+  }, [stopSong, stopVoices]);
 
   useEffect(() => {
     volumeRef.current = settings.volume;
@@ -721,6 +755,10 @@ export function SaxHandsApp() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.altKey || event.metaKey || isEditableTarget(event.target) || settingsOpen) return;
       if (mode === "practice") return;
+      if (mode === "song") {
+        onSongKeyDown(event);
+        return;
+      }
       if (mode === "learn") {
         if (event.code === "ArrowLeft") {
           event.preventDefault();
@@ -763,7 +801,7 @@ export function SaxHandsApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, moveLesson, moveNote, selectNote, selectedOctave, settingsOpen]);
+  }, [mode, moveLesson, moveNote, onSongKeyDown, selectNote, selectedOctave, settingsOpen]);
 
   useEffect(() => {
     const content = appContentRef.current;
@@ -801,8 +839,10 @@ export function SaxHandsApp() {
   };
 
   const openMode = (nextMode: AppMode) => {
+    if (mode === "song" && nextMode !== "song") song.close();
     setMode(nextMode);
     setAutoplay(false);
+    if (nextMode === "song" && mode !== "song") song.open();
     if (nextMode === "learn") selectNote(lessonNote.writtenMidi, "lesson");
     if (nextMode === "practice") {
       if (practiceQuestions.length === 0) startPractice(practiceKind);
@@ -962,7 +1002,7 @@ export function SaxHandsApp() {
 
   return (
     <>
-      <div className="sax-app" data-theme={settings.theme}>
+      <div className="sax-app" data-theme={settings.theme} data-mode={mode}>
         <a className="skip-link" href="#main-content">주요 학습 화면으로 건너뛰기</a>
         <div ref={appContentRef}>
           <header className="app-header">
@@ -979,7 +1019,10 @@ export function SaxHandsApp() {
                 id="instrument-quick"
                 className="compact-select"
                 value={settings.instrument}
-                onChange={(event) => setSettings((current) => ({ ...current, instrument: event.target.value as InstrumentId }))}
+                onChange={(event) => {
+                  stopSong();
+                  setSettings((current) => ({ ...current, instrument: event.target.value as InstrumentId }));
+                }}
               >
                 {(Object.keys(SAX_INSTRUMENTS) as InstrumentId[]).map((id) => (
                   <option key={id} value={id}>{SAX_INSTRUMENTS[id].koreanName.replace(" 색소폰", "")}</option>
@@ -993,7 +1036,10 @@ export function SaxHandsApp() {
                   <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6z" fill="currentColor" /></svg>
                 </button>
               </div>
-              <button ref={settingsButtonRef} className="icon-button" type="button" aria-label="설정 열기" onClick={() => setSettingsOpen(true)}>⚙</button>
+              <button ref={settingsButtonRef} className="icon-button" type="button" aria-label="설정 열기" onClick={() => {
+                stopSong();
+                setSettingsOpen(true);
+              }}>⚙</button>
             </div>
           </header>
 
@@ -1016,14 +1062,14 @@ export function SaxHandsApp() {
                     )}
                   </div>
                   <div className="staff-wrap" aria-hidden={recognitionProtected || recallProtected ? "true" : undefined}>
-                    {recognitionProtected || recallProtected ? <span aria-hidden="true">?</span> : <StaffNote writtenMidi={currentNote.writtenMidi} accidentalPreference={settings.accidental} />}
+                    {recognitionProtected || recallProtected ? <span aria-hidden="true">?</span> : <StaffNote writtenMidi={currentNote.writtenMidi} accidentalPreference={spelling} />}
                   </div>
                 </div>
 
-                <div className="fingering-summary">
+                {mode === "song" ? <SongHint song={song} /> : <div className="fingering-summary">
                   <p>{recognitionProtected ? "손가락과 눌린 키를 보고 음을 골라 보세요." : recallProtected ? "먼저 실제 악기로 손 모양을 떠올린 뒤 정답을 확인하세요." : formula}</p>
                   <span className="source-badge">원본 자료 기반</span>
-                </div>
+                </div>}
 
                 <div className={answerVisibility === "recall-hidden" ? "stage-hidden" : "stage-shell"}>
                   {answerVisibility === "recall-hidden" ? (
@@ -1037,11 +1083,14 @@ export function SaxHandsApp() {
                       answerVisibility={answerVisibility}
                       replayToken={replayToken}
                       animationSpeed={replaySpeedOverride ?? settings.animationSpeed}
+                      nextPressed={mode === "song" ? song.nextPressed : null}
+                      fadeMs={mode === "song" ? song.fadeMs : undefined}
                     />
                   )}
                   {answerVisibility !== "recall-hidden" && <span className="stage-caption">{settings.view === "player" ? "연주자 시점" : "거울 시점"} · {settings.reducedMotion ? "정적 전환" : settings.animationSpeed === "slow" ? "느리게" : "보통"}</span>}
+                  {mode === "song" && song.beat !== null && <span key={song.beat} className="song-beat" aria-hidden="true">{song.beat}</span>}
                 </div>
-
+                {mode === "song" && <SongStrip song={song} />}
               </article>
 
               <div className="right-column">
@@ -1051,12 +1100,20 @@ export function SaxHandsApp() {
                     ["learn", "배우기"],
                     ["practice", "연습"],
                     ["chart", "운지표"],
+                    ["song", "곡"],
                   ] as const).map(([id, label], index) => (
                     <button key={id} className="nav-button" type="button" data-index={`0${index + 1}`} aria-current={mode === id ? "page" : undefined} onClick={() => openMode(id)}>{label}</button>
                   ))}
                 </nav>
 
-                <div className="transport-bar" role="group" aria-label="운지 재생 조작">
+                {mode === "song" ? (
+                  <SongBar
+                    song={song}
+                    soundOn={settings.autoTone}
+                    soundIcon={<SoundIcon on={settings.autoTone} />}
+                    onToggleSound={() => changeAutoTone(!settings.autoTone)}
+                  />
+                ) : <div className="transport-bar" role="group" aria-label="운지 재생 조작">
                   <button type="button" disabled={practiceAudioProtected} onClick={() => moveNote(-1, "previous")} aria-label="이전 반음">
                     <span className="tb-icon" aria-hidden="true">←</span>
                     <span className="tb-label">이전</span>
@@ -1099,7 +1156,7 @@ export function SaxHandsApp() {
                   {settings.autoTone && practiceAudioProtected && (
                     <p id="transport-hint" className="transport-hint">정답을 확인하면 소리가 납니다.</p>
                   )}
-                </div>
+                </div>}
 
                 <section className="card mode-card" aria-live="off">
                   {mode === "explore" && (
@@ -1260,6 +1317,8 @@ export function SaxHandsApp() {
                       </div>
                     </>
                   )}
+
+                  {mode === "song" && <SongPanel song={song} writtenTone={settings.referenceBasis === "written"} />}
                 </section>
               </div>
             </div>
